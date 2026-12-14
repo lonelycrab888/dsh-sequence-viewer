@@ -1,5 +1,6 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
+import { compileInterface, patchInterface } from './patch-interface.mjs'
 
 const source = new URL('../vendor/sequence-viewer/dist/', import.meta.url)
 const output = new URL('../lib/sequence-viewer/', import.meta.url)
@@ -110,16 +111,20 @@ export function patchViewer(runtime) {
     'catch(e){_.recordCheckpointError(e);B(e instanceof Error?e.message:`The native Sequence state could not be checkpointed.`)')
   patched = replaceOnce(patched, 'catch(e){P(e instanceof Error?e.message:`The native Alignment state could not be checkpointed.`)',
     'catch(e){_.recordCheckpointError(e);P(e instanceof Error?e.message:`The native Alignment state could not be checkpointed.`)')
-  return patched
+  return patchInterface(patched, replaceOnce, replaceBlock)
 }
 
 export async function buildViewerRuntime() {
   await mkdir(new URL('views/', output), { recursive: true })
-  const [compressed, upstreamServer] = await Promise.all([
+  const [upstreamCss, css, ui, compressed, upstreamServer] = await Promise.all([
+    readFile(new URL('views/styles.css', source), 'utf8'),
+    readFile(new URL('../src/viewer.css', import.meta.url), 'utf8'),
+    compileInterface(),
     readFile(new URL('views/app.js.gz', source)),
     readFile(new URL('server.mjs', source), 'utf8'),
   ])
-  const patched = patchViewer(gunzipSync(compressed).toString('utf8'))
+  const runtime = patchViewer(gunzipSync(compressed).toString('utf8'))
+  const patched = replaceOnce(runtime, 'function Xse(', '\n' + ui + '\nfunction Xse(')
   // A hidden/closed DSH tab unmounts the iframe. End only that mount's
   // pending requests and retain the signed session for a later reactivation.
   const server = replaceOnce(upstreamServer.replaceAll('\r\n', '\n'), '  return server;\n}', `  return Object.assign(server, {
@@ -139,7 +144,7 @@ export async function buildViewerRuntime() {
 }`)
   await Promise.all([
     writeFile(new URL('server.mjs', output), server),
-    copyFile(new URL('views/styles.css', source), new URL('views/styles.css', output)),
+    writeFile(new URL('views/styles.css', output), upstreamCss + '\n' + css),
     writeFile(new URL('views/app.js.gz', output), gzipSync(patched, { level: 9 })),
   ])
 }

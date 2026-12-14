@@ -1,0 +1,438 @@
+/* Loaded only in the sandboxed viewer, after the pinned runtime CSS. */
+:root, :root[data-theme="light"] {
+  --dsh-page: #f2f6f8;
+  --dsh-paper: #fff;
+  --dsh-text: #1c3040;
+  --dsh-muted: #52697b;
+  --dsh-line: #dae3e9;
+  --dsh-soft: #edf3f6;
+  --dsh-focus: #067c72;
+  --dsh-tint: #e5f5f1;
+  --dsh-ink: #096961;
+  --dsh-tool-shadow: 0 1px 2px #0d293506;
+  --bio-sequence-a-surface: #fce9e5;
+  --bio-sequence-a-foreground: #a13f33;
+  --bio-sequence-c-surface: #fcf1d7;
+  --bio-sequence-c-foreground: #855814;
+  --bio-sequence-g-surface: #e5eefc;
+  --bio-sequence-g-foreground: #315d9d;
+  --bio-sequence-t-surface: #def3e9;
+  --bio-sequence-t-foreground: #14674e;
+}
+:root[data-theme="dark"] {
+  --dsh-page: #101720;
+  --dsh-paper: #171f2a;
+  --dsh-text: #e4eef5;
+  --dsh-muted: #a3b6c8;
+  --dsh-line: #324151;
+  --dsh-soft: #23313f;
+  --dsh-focus: #73dcc8;
+  --dsh-tint: #193b3b;
+  --dsh-ink: #85dfcf;
+  --dsh-tool-shadow: 0 1px 3px #0001;
+  --bio-sequence-a-surface: #432c31;
+  --bio-sequence-a-foreground: #ffb4a6;
+  --bio-sequence-c-surface: #3e3525;
+  --bio-sequence-c-foreground: #f6d58a;
+  --bio-sequence-g-surface: #253950;
+  --bio-sequence-g-foreground: #adcfff;
+  --bio-sequence-t-surface: #183e36;
+  --bio-sequence-t-foreground: #93e4bf;
+}
+:root[data-theme], .sequence-viewer-shell {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --bio-token-border: var(--dsh-line);
+  --bio-token-focus-border: var(--dsh-focus);
+  --bio-token-text-primary: var(--dsh-text);
+  --bio-token-text-secondary: var(--dsh-muted);
+  --bio-token-text-tertiary: var(--dsh-muted);
+  --bio-token-surface-primary: var(--dsh-paper);
+  --bio-token-surface-secondary: var(--dsh-soft);
+  --bio-token-accent: var(--dsh-ink);
+  --bio-token-accent-surface: var(--dsh-tint);
+  --color-surface: var(--dsh-paper);
+  --color-surface-secondary: var(--dsh-soft);
+  --color-text: var(--dsh-text);
+  --color-text-primary: var(--dsh-text);
+  --color-text-secondary: var(--dsh-muted);
+  --color-text-tertiary: var(--dsh-muted);
+  --color-border: var(--dsh-line);
+  --color-border-strong: var(--dsh-focus);
+  --color-background-artifact-preview: var(--dsh-page);
+  --color-background-primary: var(--dsh-paper);
+  --color-background-primary-ghost-hover: var(--dsh-soft);
+  --color-background-secondary: var(--dsh-soft);
+  --sequence-canvas: var(--dsh-page);
+}
+body { background: var(--dsh-page); }
+#root { height: 100%; }
+.sequence-viewer-ready { height: 100dvh; min-height: 0; }
+.sequence-viewer-shell {
+  font-size: 13px;
+  --dsh-edge: 56px;
+  --dsh-gap: 9px;
+}
+.sequence-viewer-shell :is(button, select, summary):not(:disabled, .bio-sequence-residue) { cursor: pointer; }
+.sequence-viewer-shell :is(button, select, summary, input):focus-visible { outline-color: var(--dsh-focus); }
+.sequence-viewer-shell :is(.bio-workbench-sidebar, .bio-sequence-scroller, .bio-sequence-overview, .bio-msa-matrix-viewport) {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--dsh-muted) 38%, transparent) transparent;
+  overscroll-behavior: contain;
+}
+.sequence-reviewed-source h2 { overflow-wrap: anywhere; }
+.sequence-reviewed-header .dsh-bar[data-testid] {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 6px 12px;
+  background: var(--dsh-paper);
+  border-bottom: 1px solid var(--dsh-line);
+  user-select: none;
+}
+.dsh-flex { flex: 1; }
+.dsh-actions { order: 2; }
+.dsh-bar :is(.sequence-reviewed-identity, .sequence-reviewed-controls-toggle, .dsh-find, .dsh-actions button),
+.dsh-grid-tools :is(button, select) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 7px;
+  color: var(--dsh-muted);
+  font: 500 12.5px/1.4 var(--font-sans);
+  cursor: pointer;
+  box-shadow: none;
+}
+.dsh-bar .dsh-actions button { padding: 0; }
+.dsh-bar :is(.dsh-actions, .dsh-identity, .dsh-controls) button::before,
+.dsh-bar :is(.dsh-actions, .dsh-identity, .dsh-controls) button::after { box-shadow: none; background: none; }
+.dsh-bar :is(.sequence-reviewed-controls-toggle > span, .sequence-reviewed-identity > svg:first-child) { display: inline; }
+.dsh-bar :is(.sequence-reviewed-identity,.sequence-reviewed-controls-toggle,.dsh-actions button) > svg { width: 17px; height: 17px; }
+.dsh-bar .dsh-find kbd {
+  font: 500 11px/15px var(--font-sans);
+  min-width: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--dsh-line);
+  color: var(--dsh-muted);
+}
+.dsh-bar :is(button, select):hover, .dsh-grid-tools :is(button, select):hover,
+.dsh-bar button[data-state="open"] { color: var(--dsh-text); background: var(--dsh-soft); }
+.dsh-bar .sequence-reviewed-controls-toggle[aria-pressed=true],
+.dsh-grid-tools .dsh-features[aria-pressed=true] { background: var(--dsh-tint); color: var(--dsh-ink); }
+.dsh-mode [role=group] { display: flex; gap: 2px; padding: 2px; background: var(--dsh-soft); border-radius: 8px; }
+.dsh-mode [role=group] button { font-size: 12px; border-radius: 6px; color: var(--dsh-muted); }
+.dsh-mode [role=group] button[aria-pressed=true] { background: var(--dsh-paper); color: var(--dsh-ink); box-shadow: 0 1px 3px #19364a14; }
+
+.sequence-viewer-shell .bio-sequence-pane-switch {
+  display: none;
+  padding: 5px 10px;
+  border: 0;
+  background: transparent;
+  gap: 2px;
+}
+.sequence-viewer-shell :is(.bio-sequence-pane-switch, .bio-sequence-viewbar) .sp-button {
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 6px;
+  min-height: 28px;
+  font: 500 12px/16px var(--font-sans);
+  color: var(--dsh-muted);
+}
+.sequence-viewer-shell :is(.bio-sequence-pane-switch, .bio-sequence-viewbar) .sp-button[aria-pressed=true] {
+  background: var(--dsh-paper);
+  color: var(--dsh-ink);
+  box-shadow: 0 1px 3px #113a4610;
+  border-color: var(--dsh-line);
+  font-weight: 620;
+}
+.sequence-viewer-shell :is(.bio-sequence-pane-switch, .bio-sequence-viewbar) .sp-button:hover { color: var(--dsh-ink); }
+.sequence-viewer-shell .bio-sequence-panes { padding: 10px; gap: 10px; }
+.sequence-viewer-shell :is(.bio-sequence-detail, .bio-sequence-overview),
+.sequence-viewer-shell :is(aside.bio-sequence-inspector, .bio-msa-inspector) {
+  background: var(--dsh-paper);
+  border: 1px solid var(--dsh-line);
+  border-radius: 11px;
+  box-shadow: var(--dsh-tool-shadow);
+}
+.sequence-viewer-shell .bio-sequence-map-pane { padding: 0; }
+.bio-sequence-map-heading { color: var(--dsh-muted); }
+.bio-sequence-map-heading > span { font-size: 11px; }
+.bio-sequence-map-heading :is(h2, p) { margin: 0; }
+.bio-sequence-map-heading h2 { color: var(--dsh-text); }
+.bio-sequence-map-content [data-testid="linear-sequence-map"] > div:first-child { font-size: 11px; }
+.sequence-viewer-shell .dsh-grid-tools {
+  gap: 4px;
+  padding: 5px 8px;
+  background: var(--dsh-paper);
+  color: var(--dsh-muted);
+}
+.dsh-wrap { display: flex; align-items: center; position: relative; }
+.dsh-grid-tools .dsh-wrap select {
+  appearance: none;
+  padding-right: 21px;
+  line-height: 28px;
+  color: var(--dsh-text);
+  background: var(--dsh-soft);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.dsh-wrap svg { position: absolute; right: 5px; pointer-events: none; width: 14px; }
+.dsh-grid-tools .dsh-features { font-size: 12px; }
+.dsh-range { margin-left: auto; padding-inline: 4px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.sequence-viewer-shell .bio-sequence-scroller {
+  --dsh-gutter: max(var(--dsh-edge), calc(7px * var(--dsh-digits, 1) + 5px));
+  --dsh-gutters: calc(2 * (var(--dsh-gutter) + var(--dsh-gap)));
+  padding: 11px 10px;
+  background: var(--dsh-paper);
+}
+.bio-sequence-track-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bio-sequence-track-row {
+  grid-template-columns: var(--dsh-gutter) minmax(0,1fr) var(--dsh-gutter);
+  column-gap: var(--dsh-gap);
+}
+.bio-sequence-coordinate, .bio-sequence-track-label { font-size: 11px; }
+.bio-sequence-coordinate-start, .bio-sequence-track-label { padding-right: 4px; text-align: right; }
+.bio-sequence-track-row:hover .bio-sequence-coordinate { color: var(--dsh-ink); }
+.bio-sequence-line:has(.bio-sequence-residue[aria-selected=true]) .bio-sequence-coordinate {
+  font-weight: 650;
+  color: var(--dsh-ink);
+}
+.bio-sequence-residue[aria-selected=true] { --bio-sequence-selection-shadow: inset 0 0 0 1.5px var(--dsh-focus); }
+.bio-sequence-residue:hover { z-index: 1; }
+.bio-sequence-feature {
+  container-type: inline-size;
+  padding-inline: 0;
+  background: var(--dsh-tint);
+  color: var(--dsh-ink);
+  border-bottom: 2px solid color-mix(in srgb, currentColor 45%, transparent);
+  cursor: pointer;
+}
+.bio-sequence-feature > span {
+  display: block;
+  margin-inline: 7px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* The button retains its accessible name, coordinates and full tooltip. */
+@container (max-width: 36px) {
+  .bio-sequence-feature > span { display: none; }
+}
+.bio-sequence-feature[data-feature-strand="-"] {
+  background: var(--bio-sequence-g-surface);
+  color: var(--bio-sequence-g-foreground);
+}
+.sequence-viewer-shell :is(.sequence-canvas-selection, .bio-msa-selection) {
+  color: var(--dsh-ink);
+  background: var(--dsh-tint);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sequence-viewer-shell :is(aside.bio-sequence-inspector, .bio-msa-inspector) {
+  margin: 10px 10px 10px 0;
+  width: clamp(280px, 28vw, 326px);
+  scrollbar-gutter: stable;
+}
+.sequence-viewer-shell .bio-workbench-sidebar .bio-workbench-tool-trigger[aria-expanded=true] {
+  background: var(--dsh-tint);
+  color: var(--dsh-ink);
+}
+.sequence-viewer-shell .bio-workbench-sidebar .bio-workbench-tool-trigger:not([aria-expanded=true]):hover {
+  background: var(--dsh-soft);
+  color: var(--dsh-text);
+}
+.dsh-panel-label { display: inline-flex; align-items: center; gap: 9px; font-weight: 560; }
+.dsh-panel-label .dsh-glyph { flex: none; color: var(--dsh-muted); }
+[aria-expanded=true] .dsh-panel-label .dsh-glyph { color: var(--dsh-ink); }
+.sequence-viewer-shell .sequence-search-field { padding: 4px; border-radius: 8px; background: var(--dsh-page); }
+.sequence-viewer-shell .sequence-search-field:focus-within {
+  outline: 0;
+  border-color: var(--dsh-focus);
+  box-shadow: 0 0 0 3px var(--dsh-tint);
+  background: var(--dsh-paper);
+}
+.sequence-viewer-shell .sequence-search-field input { font-size: 12.5px; color: var(--dsh-text); }
+.sequence-viewer-shell .sequence-search-field input::placeholder { color: var(--dsh-muted); }
+.sequence-viewer-shell .bio-workbench-tool-panel :is(summary, label, p) { font-size: 12px; }
+.sequence-viewer-shell .bio-workbench-tool-panel .sp-button[aria-pressed=true] {
+  background: var(--dsh-tint);
+  color: var(--dsh-ink);
+  border-color: var(--dsh-focus);
+}
+.sequence-viewer-shell .bio-msa-workbench-layout > main {
+  background: var(--dsh-paper);
+  border: 1px solid var(--dsh-line);
+  border-radius: 11px;
+  margin: 10px;
+}
+.bio-msa-summary, .bio-msa-status { padding: 7px 12px; font-variant-numeric: tabular-nums; }
+.bio-msa-summary { height: 40px; padding-block: 0; }
+.bio-msa-summary > span:first-child { color: var(--dsh-ink); font-weight: 650; }
+.bio-msa-summary .dsh-msa-guide { flex-shrink: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; }
+.bio-msa-summary:has(.bio-msa-selection) { background: var(--dsh-tint); }
+.sequence-viewer-shell .bio-msa-summary .bio-msa-selection {
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  overflow: visible;
+}
+.bio-msa-summary .bio-msa-selection > span:first-child { max-width: 20ch; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 560px) {
+  .bio-msa-summary:has(.bio-msa-selection) > span:first-child,
+  .bio-msa-summary .bio-msa-selection > span:not(:first-child) { display: none; }
+  .sequence-viewer-shell .bio-msa-summary .bio-msa-selection { gap: 5px; }
+}
+.bio-msa-matrix-viewport [data-msa-cell]:hover { outline: 1.5px solid var(--dsh-focus); outline-offset: -1px; }
+.bio-msa-matrix-viewport [data-msa-cell][aria-selected=true] { outline: 2px solid var(--dsh-focus); outline-offset: -2px; }
+
+@media (min-width: 900px) {
+  /* A linear overview reads horizontally. Keep the tall maps side by side. */
+  .bio-sequence-panes[data-dsh-layout="linear"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .bio-sequence-panes[data-dsh-layout="linear"] .bio-sequence-map-pane {
+    position: relative;
+    max-height: min(34dvh, 242px);
+  }
+  .bio-sequence-panes[data-dsh-layout="linear"] .bio-sequence-viewbar {
+    position: absolute;
+    right: 8px;
+    top: 6px;
+    gap: 1px;
+    padding: 0;
+    z-index: 1;
+    background: var(--dsh-soft);
+    border-radius: 7px;
+  }
+  .bio-sequence-panes[data-dsh-layout="linear"] .bio-sequence-overview { flex: auto; }
+  .bio-sequence-panes[data-dsh-layout="linear"] .bio-sequence-viewbar > span { display: none; }
+  .bio-sequence-panes[data-dsh-layout="linear"] .bio-sequence-map-heading {
+    padding-right: 214px;
+    min-height: 40px;
+    gap: 4px 12px;
+  }
+  .bio-sequence-panes[data-dsh-layout="linear"] .bio-sequence-map-content { padding: 7px 12px; }
+  .bio-sequence-panes[data-dsh-layout="linear"] [data-testid=sequence-map-limits] {
+    margin: 5px 0 0;
+    padding-top: 5px;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--dsh-muted);
+  }
+  .bio-sequence-panes[data-dsh-layout="linear"] [data-testid=linear-sequence-map] > div:first-child { display: none; }
+}
+@media (max-width: 899px) {
+  .sequence-viewer-shell .bio-sequence-pane-switch { display: flex; }
+  .sequence-viewer-shell .bio-sequence-panes { padding-top: 7px; }
+}
+@media (max-width: 799px) {
+  .sequence-viewer-shell :is(aside.bio-sequence-inspector, .bio-msa-inspector) {
+    width: calc(100% - 20px);
+    margin: 0 10px 10px;
+    flex-basis: 40%;
+  }
+}
+@media (max-width: 560px) {
+  .sequence-viewer-shell { --dsh-edge: 37px; --dsh-gap: 6px; }
+  .sequence-reviewed-header .dsh-bar[data-testid] { padding-inline: 7px; gap: 3px; }
+  .dsh-bar .dsh-find kbd { display: none; }
+  .sequence-viewer-shell :is(.bio-sequence-scroller,.bio-sequence-track-row) { font-size: 13px; }
+  .sequence-viewer-shell .bio-sequence-scroller { padding: 9px 6px; }
+  .sequence-viewer-shell .bio-sequence-panes { padding-inline: 6px; padding-bottom: 6px; }
+  .sequence-viewer-shell .bio-msa-workbench-layout > main { margin: 6px; }
+  .sequence-viewer-shell :is(aside.bio-sequence-inspector, .bio-msa-inspector) { margin: 0 6px 6px; width: calc(100% - 12px); }
+  .dsh-bar:has(.dsh-mode) :is(.dsh-find, .sequence-reviewed-controls-toggle, .sequence-reviewed-identity) > span { display: none; }
+  .dsh-bar:has(.dsh-mode) :is(.dsh-find, .sequence-reviewed-controls-toggle, .sequence-reviewed-identity) { padding-inline: 5px; }
+  .dsh-bar:has(.dsh-mode) .sequence-reviewed-identity > svg:last-child { display: none; }
+}
+@media (max-width: 370px) {
+  .dsh-bar :is(.dsh-find, .sequence-reviewed-controls-toggle, .sequence-reviewed-identity) { padding-inline: 5px; }
+  .dsh-bar .sequence-reviewed-identity > svg:last-child, .dsh-bar .dsh-find span { display: none; }
+  .dsh-grid-tools .dsh-range { font-size: 10.5px; }
+}
+@media (max-width: 330px) {
+  .dsh-bar .dsh-mode { display: none; }
+  .dsh-grid-tools .dsh-range { display: none; }
+}
+@media (forced-colors: active) {
+  .dsh-bar button, .dsh-grid-tools button { border: 1px solid ButtonText; }
+  .sequence-viewer-shell button:is([aria-pressed=true], [aria-selected=true]) { outline: 2px solid Highlight; }
+}
+
+:root {
+  --dsh-msa-base: #f3f7fa;
+  --dsh-msa-diff: #ffe1b8;
+  --dsh-msa-ink: #6e3a0b;
+}
+:root[data-theme=dark] {
+  --dsh-msa-base: #202f3d;
+  --dsh-msa-diff: #674725;
+  --dsh-msa-ink: #ffe3b2;
+}
+.dsh-bar .dsh-tabs .bio-sequence-pane-switch {
+  align-items: center;
+  border-radius: 8px;
+  background: var(--dsh-soft);
+  padding: 2px;
+}
+.dsh-tabs .bio-sequence-pane-switch .sp-button { min-height: 26px; }
+.dsh-tabs .sp-select-trigger { min-height: 26px; height: 26px; }
+.dsh-grid-tools { align-items: center; flex-wrap: nowrap; }
+.dsh-grid-tools .dsh-selection {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding-left: 9px;
+  min-width: 0;
+  color: var(--dsh-ink);
+  background: var(--dsh-tint);
+  border-radius: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+}
+.dsh-selection > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-grid-tools .dsh-selection button { padding: 0; color: inherit; }
+.dsh-selection button:hover { background: color-mix(in srgb, var(--dsh-focus) 14%, transparent); }
+.bio-sequence-canvas:has(.bio-sequence-panes[data-primary-pane="sequence"]) > .sequence-canvas-selection { display: none; }
+@media (min-width: 900px) {
+  .sequence-viewer-shell .bio-sequence-canvas > .sequence-canvas-selection { display: none; }
+}
+@media (max-width: 640px) {
+  .dsh-bar .dsh-find kbd, .dsh-bar:has(.bio-sequence-pane-switch) :is(.sequence-reviewed-identity > :not(:first-child), .dsh-find span) { display: none; }
+  .dsh-bar:has(.bio-sequence-pane-switch) :is(.dsh-find, .sequence-reviewed-identity) { padding-inline: 4px; }
+  .dsh-bar:has(.dsh-tabs .sp-select) .sequence-reviewed-controls-toggle span { display: none; }
+  .dsh-bar:has(.bio-sequence-pane-switch) .dsh-mode { display: none; }
+}
+@media (max-width: 440px) {
+  .dsh-bar .dsh-controls .sequence-reviewed-controls-toggle > span { display: none; }
+  .dsh-bar :is(.dsh-find, .sequence-reviewed-controls-toggle, .sequence-reviewed-identity) { padding-inline: 4px; }
+  .dsh-bar .dsh-tabs .sp-button { padding-inline: 8px; }
+  .dsh-bar:has(.sp-select) { flex-wrap: wrap; }
+}
+@media (max-width: 355px) {
+  .dsh-grid-tools { gap: 2px; padding-inline: 5px; }
+  .dsh-features .dsh-glyph { display: none; }
+  .dsh-bar:has(.sp-select) .dsh-tabs { order: 4; width: 100%; }
+}
+
+@media (min-width: 800px) and (max-height: 380px) {
+  .sequence-viewer-shell :is(aside.bio-sequence-inspector, .bio-msa-inspector) { max-height: none; }
+}
+@media (max-width: 799px) and (max-height: 480px) {
+  .sequence-viewer-shell .bio-sequence-panes { flex-basis: 144px; }
+  .sequence-viewer-shell .bio-msa-workbench-layout > main { overflow-y: auto; }
+  .sequence-viewer-shell .bio-msa-metric-tracks { min-height: 42px; }
+}

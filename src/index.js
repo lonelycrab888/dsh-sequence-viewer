@@ -335,14 +335,13 @@ export function apply(ctx) {
       if (status.data?.status === 'ready' && !resumeId) {
         const saved = qualified(await engine.call('sequence.save_session', { sessionId: latest.sessionId }, signal))
         resumeId = saved.data?.result?.savedSessionId
-        if (!saved.ok && /^Workbench session exceeds (?:the [\d,]+-byte session budget|the bounded session size)\./u.test(saved.summary)) {
-          // The source-bound checkpoint records view state and edits relative to the unchanged source.
-          // Wait for its acknowledgement before the current frame is unmounted.
-          const checkpoint = await engine.flushCheckpoint(latest.sessionId)
-          if (!checkpoint.applied) throw new Error(checkpoint.message)
-        } else if (!saved.ok || !isViewerId(resumeId)) {
-          throw new Error(saved.summary)
-        }
+        const oversized = !saved.ok && /^Workbench session exceeds (?:the [\d,]+-byte session budget|the bounded session size)\./u.test(saved.summary)
+        if (!oversized && (!saved.ok || !isViewerId(resumeId))) throw new Error(saved.summary)
+        // Persist the outgoing view before unmount. Even after a full restore
+        // the destination can close before its first debounced checkpoint.
+        // Oversized sessions rely exclusively on the source-bound checkpoint.
+        const checkpoint = await engine.flushCheckpoint(latest.sessionId)
+        if (!checkpoint.applied && oversized) throw new Error(checkpoint.message)
       }
       signal?.throwIfAborted()
       const updated = { ...latest, placement, resumeId, placementRevision: (latest.placementRevision ?? 0) + 1 }
@@ -553,10 +552,7 @@ export function apply(ctx) {
           const record = await readRecord(auth, id)
           const engine = await engineFor(auth, record.id)
           const result = await engine.request('resources/read', { uri: FRAME_URI }, request.signal)
-          const html = record.native
-            ? result.contents[0].text.replace('</head>', '<style>.sequence-reviewed-host-action{display:none!important}</style></head>')
-            : result.contents[0].text
-          return new Response(html, { headers: {
+          return new Response(result.contents[0].text, { headers: {
             'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
             'content-security-policy': CSP, 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
           } })
@@ -592,11 +588,14 @@ export function apply(ctx) {
             const { status, revision, sections } = result.structuredContent
             if (status !== 'ready') throw new Error('This viewer is still loading.')
             const target = sections?.selection?.activeTarget
-            if (!target) throw new Error('Select a sequence range, feature, or alignment cell first.')
-            // Send only coordinates and identity. The model can query the owning viewer on demand.
-            const { kind, start, end, row, column, record: sequenceRecord } = target
+            // The engine also returns a target for a whole, unselected record.
+            // Never quote it as a user selection, even if the frame just changed.
+            if (!target || target.kind === 'record' || target.kind === 'alignment') return json({ target: null })
+            const { kind, start, end, startColumn, endColumn, length, discontinuous, wraparound } = target
             return json({
-              title: record.title, contextRevision: revision, target: { kind, start, end, row, column, record: sequenceRecord },
+              title: record.title, contextRevision: revision,
+              target: { kind, start, end, startColumn, endColumn, length, discontinuous, wraparound,
+                rowCount: sections.selection.selectedRows?.totalCount },
             })
           }
           if (body.action === 'placement') return json({ scene: scene(await relocate(auth, record, body.placement, signal)) })

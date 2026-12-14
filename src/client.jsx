@@ -3,17 +3,9 @@ import { sendRendererRpc } from './command-transport.js'
 import { BINARY_EXTENSIONS, EXTENSIONS, FRAME_ADDRESS, isViewerId, PLUGIN_ID, READ_SELECTION_TOOL, ROUTE } from './workbench-contract.js'
 import { version } from '../package.json'
 import css from './workbench.css'
-
-const zh = navigator.language.toLowerCase().startsWith('zh')
-const label = zh ? {
-  title: '生物序列与比对工作台', loading: '正在打开工作台…', retry: '重试',
-  open: '在对话中打开', right: '转到右栏', back: '返回对话', close: '退出全屏',
-  ask: '询问选区', expand: '全屏预览', copied: '已将选区引用填入对话草稿。',
-} : {
-  title: 'Biological Sequence & Alignment Workbench', loading: 'Opening workbench…', retry: 'Retry',
-  open: 'Open in chat', right: 'Move to sidebar', back: 'Return to chat', close: 'Exit fullscreen',
-  ask: 'Ask about selection', expand: 'Full-screen preview', copied: 'Added the selection reference to the conversation draft.',
-}
+import { Action, Feedback, FileIdentity, label, Pending, SidebarLink, zh } from './workbench-controls.jsx'
+import { describeTarget, normalizeSummary } from './workbench-ui.js'
+import { observeTheme, useExpandedView } from './workbench-window.js'
 
 async function request(owner, action, params, signal) {
   const response = await fetch(`${ROUTE}/api`, {
@@ -43,12 +35,12 @@ function useSetup(owner, action, identity, revision) {
     const controller = new AbortController()
     const params = action === 'preview' ? { address: identity } : { viewerId: identity }
     void request(owner, action, params, controller.signal).then(
-      value => { if (!controller.signal.aborted) setReady({ identity, revision, value }) },
-      error => { if (!controller.signal.aborted) setReady({ identity, revision, error }) },
+      value => { if (!controller.signal.aborted) setReady({ owner, action, identity, revision, value }) },
+      error => { if (!controller.signal.aborted) setReady({ owner, action, identity, revision, error }) },
     )
     return () => controller.abort()
   }, [owner, action, identity, revision])
-  return ready?.identity === identity && ready.revision === revision ? ready : null
+  return ready?.owner === owner && ready.action === action && ready.identity === identity && ready.revision === revision ? ready : null
 }
 
 const workbenchScene = {
@@ -81,20 +73,57 @@ function sceneMatch(event) {
 function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
   const frame = useRef(null)
   const shell = useRef(null)
-  const state = useRef({ inputActions, move })
-  state.current = { inputActions, move }
-  const [notice, setNotice] = useState('')
-  const [overlay, setOverlay] = useState(false)
-  const [asking, setAsking] = useState(false)
   const { id, title } = setup.scene
+  const { expanded, toggle, setExpanded } = useExpandedView(shell, frame)
+  const [summary, setSummary] = useState(null)
+  const [notice, setNotice] = useState(null)
+  const [busy, setBusy] = useState(null)
+  const active = useRef(null)
+  const lifecycle = useRef(null)
+  const state = useRef(null)
+  state.current = { inputActions, move, expanded }
+
+  function report(error) {
+    setNotice({ text: error.message, error: true })
+  }
+  function added() {
+    setExpanded(false)
+    setNotice({ text: label.copied })
+  }
+
+  async function run(action, task) {
+    if (active.current) return
+    active.current = action
+    setBusy(action)
+    setNotice(null)
+    const signal = lifecycle.current.signal
+    try {
+      await task(signal)
+    } catch (error) {
+      if (!signal.aborted) report(error)
+    } finally {
+      if (!signal.aborted) {
+        active.current = null
+        setBusy(null)
+      }
+    }
+  }
 
   useLayoutEffect(() => {
     const controller = new AbortController()
     const element = frame.current
-    const container = shell.current
+    lifecycle.current = controller
+    active.current = null
+    let initialized = false
+    let theme
+    let moveTimer
     let mode = layout === 'sidebar' ? 'fullscreen' : 'inline'
     const send = message => element.contentWindow?.postMessage({ jsonrpc: '2.0', ...message }, '*')
     const modes = layout === 'sidebar' && !state.current.move ? ['fullscreen'] : ['inline', 'fullscreen']
+    const cleanupTheme = observeTheme(shell.current, next => {
+      theme = next
+      if (initialized) send({ method: 'ui/notifications/host-context-changed', params: { theme } })
+    })
     let generation
     let resuming = false
 
@@ -102,17 +131,22 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
       if (!modes.includes(next)) throw new Error('Unsupported display mode.')
       if (mode === next) return
       if (state.current.move) {
+        if (active.current || moveTimer) throw new Error('A viewer action is already in progress.')
         const placement = next === 'fullscreen' ? 'sidebar' : 'inline'
         // Allow the viewer to accept the host reply and save its checkpoint first.
         const previous = mode
-        setTimeout(() => {
+        void run('move', async () => {
+          await new Promise(resolve => { moveTimer = setTimeout(resolve, 120) })
+          moveTimer = null
           if (controller.signal.aborted) return
-          void state.current.move?.(placement).catch(error => {
+          try {
+            await state.current.move?.(placement)
+          } catch (error) {
             mode = previous
             send({ method: 'ui/notifications/host-context-changed', params: { displayMode: mode } })
-            setNotice(error.message)
-          })
-        }, 120)
+            throw error
+          }
+        })
       }
       mode = next
     }
@@ -120,8 +154,18 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
     async function onMessage(event) {
       if (event.source !== element.contentWindow || event.origin !== 'null' || event.data?.jsonrpc !== '2.0') return
       const { id: requestId, method, params } = event.data
+      if (method === 'dsh/summary') {
+        setSummary(normalizeSummary(params))
+        return
+      }
+      if (method === 'dsh/leave-expanded') {
+        setExpanded(false)
+        return
+      }
       if (method === 'ui/notifications/initialized') {
+        initialized = true
         send({ method: 'ui/notifications/tool-result', params: setup.result })
+        send({ method: 'dsh/expanded', params: { expanded: state.current.expanded } })
         return
       }
       if (requestId === undefined) return
@@ -135,7 +179,7 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
               hostCapabilities: { serverTools: {}, serverResources: {}, message: { text: {} } },
               hostContext: {
                 displayMode: mode, availableDisplayModes: modes, locale: navigator.language,
-                theme: getComputedStyle(document.documentElement).colorScheme.includes('dark') ? 'dark' : 'light',
+                theme,
                 platform: 'web',
               },
             }
@@ -148,8 +192,8 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
             const text = params.content?.filter(part => part.type === 'text').map(part => part.text).join('\n')
             if (!text || text.length > 8192) throw new Error('The selection reference is unavailable.')
             const hint = `Use ${READ_SELECTION_TOOL} with DSH viewerId ${id} and the expectedRevision above when provided.`
-            if (!state.current.inputActions?.insertQuote(`${text}\n\n${hint}`)) throw new Error('The DSH conversation draft could not accept the reference.')
-            setNotice(label.copied)
+            if (!state.current.inputActions?.insertQuote(`${text}\n\n${hint}`)) throw new Error(label.draft)
+            added()
             result = {}
             break
           }
@@ -162,7 +206,7 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
               if (!resuming) {
                 resuming = true
                 void request(owner, 'resume', { viewerId: id }, controller.signal).catch(error => {
-                  if (!controller.signal.aborted) setNotice(error.message)
+                  if (!controller.signal.aborted) report(error)
                 })
               }
             }
@@ -180,60 +224,54 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
     element.src = `${ROUTE}/frame/${encodeURIComponent(owner)}/${id}`
     return () => {
       send({ method: 'ui/resource-teardown', params: {} })
-      if (container.hasAttribute('popover')) container.hidePopover()
+      cleanupTheme()
+      clearTimeout(moveTimer)
       controller.abort()
       // A late cleanup from the previous placement must not detach its successor.
       if (generation) void request(owner, 'detach', { viewerId: id, generation }).catch(() => {})
     }
   }, [owner, setup, id, layout])
 
-  async function ask() {
-    setAsking(true)
-    try {
-      const selection = await request(owner, 'selection', { viewerId: id })
-      const argumentsForModel = { viewerId: id,
-        ...(selection.contextRevision ? { expectedRevision: selection.contextRevision } : {}) }
-      const text = zh ? `请查看 ${JSON.stringify(selection.title)} 中的当前选区。` : `Please inspect my selection in ${JSON.stringify(selection.title)}.`
-      if (!inputActions?.insertQuote(`${text}\n${READ_SELECTION_TOOL} ${JSON.stringify(argumentsForModel)}`)) throw new Error('The DSH conversation draft could not accept the reference.')
-      setNotice(label.copied)
-    } catch (error) {
-      setNotice(error.message)
-    } finally {
-      setAsking(false)
-    }
+  function ask() {
+    if (!summary?.selected) return
+    void run('ask', async signal => {
+      const selection = await request(owner, 'selection', { viewerId: id }, signal)
+      if (signal.aborted) return
+      if (!selection.target) throw new Error(label.missing)
+      const args = { viewerId: id, expectedRevision: selection.contextRevision }
+      const range = describeTarget(selection.target, zh)
+      const file = JSON.stringify(selection.title)
+      const text = zh ? `请查看 ${file} 中的当前选区${range ? '（' + range + '）' : ''}。`
+        : `Please inspect my selection in ${file}${range ? ' (' + range + ')' : ''}.`
+      if (!state.current.inputActions?.insertQuote(`${text}\n${READ_SELECTION_TOOL} ${JSON.stringify(args)}`)) {
+        throw new Error(label.draft)
+      }
+      added()
+    })
   }
 
-  function toggleOverlay() {
-    const node = shell.current
-    if (overlay) {
-      node.hidePopover()
-      node.removeAttribute('popover')
-    } else {
-      node.setAttribute('popover', 'manual')
-      node.showPopover()
-    }
-    setOverlay(!overlay)
-  }
-
-  return <div ref={shell} className={`sw-frame sw-${layout}${overlay ? ' sw-fullscreen' : ''}`}>
+  const canAsk = summary?.selected && inputActions?.insertQuote
+  const side = layout === 'sidebar'
+  const detail = busy === 'move' ? label.moving : undefined
+  return <section ref={shell} aria-label={label.title} className={`sw-frame sw-${layout}${expanded ? ' sw-fullscreen' : ''}`}>
     <div className="sw-toolbar">
-      <span className="sw-title" title={title}>{title}</span>
-      {!overlay && move && <button type="button" onClick={() => {
-        void move(layout === 'sidebar' ? 'inline' : 'sidebar').catch(error => setNotice(error.message))
-      }}>{layout === 'sidebar' ? label.back : label.right}</button>}
-      {!move && <button type="button" onClick={toggleOverlay}>{overlay ? label.close : label.expand}</button>}
-      <button type="button" onClick={ask} disabled={asking}>{label.ask}</button>
+      <FileIdentity title={title} summary={summary} detail={detail} />
+      <div className="sw-actions">
+        <Action icon="ask" text={label.ask} skin="sw-primary sw-ask" busy={busy === 'ask'}
+          hint={busy === 'ask' ? label.asking : !inputActions?.insertQuote ? label.draft : !canAsk ? label.hint : label.ask}
+          disabled={!!busy} aria-disabled={!canAsk} onClick={canAsk ? ask : undefined} />
+        {!expanded && move && <Action icon={side ? 'back' : 'sidebar'} text={side ? label.back : label.right}
+          skin="sw-move" busy={busy === 'move'} disabled={!!busy}
+          onClick={() => void run('move', () => move(side ? 'inline' : 'sidebar'))} />}
+        <Action icon={expanded ? 'close' : 'expand'} text={expanded ? label.close : label.expand}
+          compact skin="sw-expand" onClick={toggle} aria-pressed={expanded} disabled={busy === 'move'} />
+      </div>
     </div>
-    {notice && <p role="status">{notice}</p>}
-    <iframe ref={frame} title={label.title} sandbox="allow-scripts" allow="clipboard-write *" referrerPolicy="no-referrer" />
-  </div>
-}
-
-function Pending({ error, retry }) {
-  return <div className="sw-status" role={error ? 'alert' : 'status'}>
-    {error?.message ?? label.loading}
-    {error && <button type="button" onClick={retry}>{label.retry}</button>}
-  </div>
+    <div className="sw-viewport">
+      <iframe ref={frame} title={`${label.title} · ${title}`} sandbox="allow-scripts" allow="clipboard-write *" referrerPolicy="no-referrer" />
+      <Feedback notice={notice} dismiss={setNotice} />
+    </div>
+  </section>
 }
 
 function LoadedFrame({ owner, viewerId, layout, inputActions, move }) {
@@ -258,7 +296,7 @@ function NativePreview(props) {
 }
 
 function ChatCard({ sessionId, node, inputActions, navigation }) {
-  const [error, setError] = useState(null)
+  const opened = useRef(null)
   const { id, title, placement, placementRevision } = node.data
   const priorPlacementRevision = useRef(placementRevision)
   useEffect(() => {
@@ -273,21 +311,25 @@ function ChatCard({ sessionId, node, inputActions, navigation }) {
   const storedPlacement = setup?.value?.scene.placement ?? placement
   const current = useSyncExternalStore(subscribe, () => placements.get(`${sessionId}:${id}`) ?? storedPlacement)
   useEffect(() => {
-    if (setup?.value && current === 'sidebar') navigation.open(id)
-  }, [current, id, navigation, setup])
+    if (!setup?.value || current !== 'sidebar') {
+      opened.current = null
+      return
+    }
+    const key = sessionId + ':' + id
+    if (opened.current !== key) {
+      opened.current = key
+      navigation.open(id)
+    }
+  }, [current, id, navigation, setup, sessionId])
   async function move(target) {
     await request(sessionId, 'placement', { viewerId: id, placement: target })
-    if (target === 'sidebar') navigation.open(id)
     place(sessionId, id, target)
+    if (target === 'inline') navigation.close(id)
   }
-  if (current === 'inline') return setup?.value
-    ? <WorkbenchFrame owner={sessionId} layout="inline" inputActions={inputActions} setup={setup.value} move={move} />
-    : <Pending error={setup?.error} retry={() => setRevision(revision + 1)} />
-  return <div className="sw-status">
-    <span>{title}</span>
-    <button type="button" onClick={() => void move('inline').then(() => navigation.close(id), setError)}>{label.open}</button>
-    {error && <span role="alert">{error.message}</span>}
-  </div>
+  if (!setup?.value) return <Pending error={setup?.error} retry={() => setRevision(revision + 1)} />
+  if (current === 'inline') return <WorkbenchFrame key={id} owner={sessionId} layout="inline"
+    inputActions={inputActions} setup={setup.value} move={move} />
+  return <SidebarLink title={title} open={() => navigation.open(id)} move={() => move('inline')} />
 }
 
 function Sidebar({ sessionId, useTabInfo, inputActions, navigation }) {

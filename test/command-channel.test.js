@@ -210,3 +210,43 @@ test('a lost poll response retries the same revision within the read deadline', 
   assert.equal(timeouts.length, 2)
   assert.ok(timeouts.every(ms => ms > 1000) && timeouts[0] + timeouts[1] < 5000)
 })
+
+test('a draft references only a live selection and its revision', async t => {
+  const { sessionId, rpc, post, mount, model } = await workbench(t)
+  await mount()
+  let afterRevision = 0
+  async function selection(activeTarget) {
+    const poll = rpc(POLL, { afterRevision, timeoutMs: 1500 })
+    assert.equal((await model('wait')).data.viewerReady, true)
+    const read = post('selection')
+    const { command } = await poll
+    assert.equal(command.action, 'get_context')
+    afterRevision = command.revision
+    const context = { status: 'ready', sessionId, revision: 'live-' + afterRevision,
+      sections: { selection: { activeTarget, selection: { privateContent: 'not-for-draft' } } } }
+    await rpc(COMPLETE, { commandId: command.commandId, applied: true, message: 'live', state: { context } })
+    return read
+  }
+  for (const kind of ['record', 'alignment']) assert.deepEqual(await selection({ kind }), { target: null })
+  const picked = await selection({ kind: 'alignment-columns', startColumn: 2, endColumn: 4, rowIds: ['row'] })
+  assert.equal(picked.contextRevision, 'live-3')
+  assert.deepEqual(picked.target, { kind: 'alignment-columns', startColumn: 2, endColumn: 4 })
+  assert.equal(JSON.stringify(picked).includes('not-for-draft'), false)
+})
+
+test('placement waits for the outgoing view checkpoint even after a full save', async t => {
+  const { sessionId, rpc, post, mount, model } = await workbench(t)
+  await mount()
+  const poll = rpc(POLL, { afterRevision: 0, timeoutMs: 1500 })
+  assert.equal((await model('wait')).data.viewerReady, true)
+  const move = post('placement', { placement: 'inline' })
+  const { command: save } = await poll
+  assert.equal(save.action, 'save_session')
+  const session = { savedSessionId: sessionId, name: save.name, sha256: 'f'.repeat(64), size: 10 }
+  await rpc(COMPLETE, { commandId: save.commandId, applied: true, message: 'saved', state: { session } })
+  const next = rpc(POLL, { afterRevision: save.revision, timeoutMs: 1500 })
+  const { command } = await Promise.race([next, move])
+  assert.equal(command?.action, 'dsh_flush_checkpoint')
+  await rpc(COMPLETE, { commandId: command.commandId, applied: true, message: 'persisted' })
+  assert.equal((await move).scene.placement, 'inline')
+})
