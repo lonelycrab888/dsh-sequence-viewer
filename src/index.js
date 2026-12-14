@@ -50,11 +50,28 @@ function json(value, status = 200) {
   })
 }
 
-async function readRequest(request) {
-  if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new Error('Expected application/json.')
+// WebServer authenticates the transport. Direct routes (including in-process
+// frame reads) still need to enforce who can use this local workspace.
+async function ownerResponse(peer, requestSignal, respond) {
+  const unauthorized = () => json({ error: 'Authenticate in DSH first.' }, 401)
+  if (!peer || peer.signal?.aborted) return unauthorized()
+  if (peer.principal?.kind !== 'owner') return json({ error: 'Owner access required.' }, 403)
+  const signal = peer.signal ? AbortSignal.any([requestSignal, peer.signal]) : requestSignal
+  try {
+    signal.throwIfAborted()
+    const result = await respond(signal)
+    return peer.signal?.aborted ? unauthorized() : result
+  } catch (error) {
+    return peer.signal?.aborted ? unauthorized() : json({ error: errorText(error) }, 400)
+  }
+}
+
+async function readRequest(request, signal) {
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new Error('Expected application/json.')
   const chunks = []
   let length = 0
   for await (const chunk of request) {
+    signal.throwIfAborted()
     length += chunk.length
     if (length > MAX_REQUEST) throw new Error('Sequence workbench request exceeds the transfer limit.')
     chunks.push(chunk)
@@ -165,12 +182,12 @@ const toolDefinition = {
   },
 }
 
-export const inject = ['tools', 'webServer', 'connection', 'agents', 'sessions', 'workspaceFiles', 'sandboxPolicy']
+export const inject = ['tools', 'webServer', 'sessions', 'workspaceFiles', 'sandboxPolicy']
 
 export function apply(ctx) {
   const state = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'), 'cache', PLUGIN_ID)
   const engines = new Map()
-  const pending = new Map()
+  const previews = new Map()
   const uploadTargets = new Map()
   const transfers = new Map()
 
@@ -187,23 +204,25 @@ export function apply(ctx) {
   function ownerDirectory(owner) { return join(state, digest(owner)) }
   function viewerDirectory(owner, id) { return join(ownerDirectory(owner), id) }
 
-  async function authority(owner, signal, agent = ctx.agents.get(owner)) {
+  async function authority(owner, signal) {
     if (typeof owner !== 'string' || !owner || owner.length > 256) throw new Error('Open a DSH conversation first.')
-    const session = agent?.session ?? ctx.sessions.get(owner)
-    const stored = session ? null : await ctx.get('sessionPersistence')?.stat(owner)
-    const header = session?.header ?? stored?.header
-    if (!header) throw new Error('Open the owning DSH conversation.')
-    const cwd = header.cwd ?? ctx.sandboxPolicy.workspaceRoot
-    const root = await realpath(cwd)
+    signal?.throwIfAborted()
+    // Follow the file tree's current root, including moves and restored sessions.
+    const scope = await ctx.workspaceFiles.scopeOf(owner, signal)
+    if (!scope || scope.sessionId !== owner) throw new Error('Open the owning DSH conversation.')
+    const root = await realpath(scope.workspaceRoot)
     if (!(await stat(root)).isDirectory()) throw new Error('A local DSH workspace is required.')
     signal?.throwIfAborted()
-    return { owner, root, session }
+    return { owner, root, scope }
   }
 
   function requireWrite(auth) {
-    if (!auth.session || ctx.sandboxPolicy.resolve({ session: auth.session }).mode === 'read-only') {
+    const session = ctx.sessions.get(auth.owner)
+    const policy = session && ctx.sandboxPolicy.resolve({ session })
+    if (!['workspace-write', 'danger-full-access'].includes(policy?.mode)) {
       throw new Error('The DSH session is read-only for workspace files.')
     }
+    if (policy.workspaceRoot !== auth.scope.workspaceRoot) throw new Error('The DSH workspace has changed. Reopen the viewer.')
   }
 
   function engineFor(auth, id) {
@@ -313,12 +332,12 @@ export function apply(ctx) {
     return qualified(await engine.call(LIFECYCLE, { sessionId: record.sessionId }, signal))
   }
 
-  function serializedTransfer(record, operation) {
-    const before = transfers.get(record.id) ?? Promise.resolve()
+  function serialize(queue, key, operation) {
+    const before = queue.get(key) ?? Promise.resolve()
     const current = before.catch(() => {}).then(operation)
-    transfers.set(record.id, current)
+    queue.set(key, current)
     void current.finally(() => {
-      if (transfers.get(record.id) === current) transfers.delete(record.id)
+      if (queue.get(key) === current) queue.delete(key)
     }).catch(() => {})
     return current
   }
@@ -326,7 +345,7 @@ export function apply(ctx) {
   async function relocate(auth, record, placement, signal) {
     if (!['inline', 'sidebar'].includes(placement)) throw new Error('Choose inline or sidebar.')
     if (record.native) throw new Error('Use Open in chat with the workspace path to create a movable chat viewer.')
-    return serializedTransfer(record, async () => {
+    return serialize(transfers, record.id, async () => {
       const latest = await readRecord(auth, record.id)
       if (latest.placement === placement) return latest
       const engine = await engineFor(auth, record.id)
@@ -352,7 +371,7 @@ export function apply(ctx) {
 
   async function completeRelocation(auth, record, signal) {
     if (!record.resumeId) return { ok: true }
-    return serializedTransfer(record, async () => {
+    return serialize(transfers, record.id, async () => {
       const latest = await readRecord(auth, record.id)
       if (!latest.resumeId) return { ok: true }
       const engine = await engineFor(auth, record.id)
@@ -391,19 +410,15 @@ export function apply(ctx) {
     const file = sessionFile(body.address)
     if (!file || file.sessionId !== auth.owner) throw new Error('Invalid session resource address.')
     const path = await localFile(auth.root, file.path)
-    const { version } = await ctx.workspaceFiles.stat({ sessionId: auth.owner, workspaceRoot: auth.root }, path, signal)
-    const key = JSON.stringify([auth.owner, path, version])
-    let promise = pending.get(key)
-    if (!promise) {
-      promise = (async () => {
-        const record = (await listRecords(auth)).find(view => view.native && view.path === path && view.version === version)
-          ?? await allocate(auth, { path, version, placement: 'sidebar', presentation: 'full', native: true }, signal)
-        return { ...await setup(auth, record, signal), version }
-      })()
-      pending.set(key, promise)
-      void promise.finally(() => pending.delete(key)).catch(() => {})
-    }
-    return promise
+    const { version } = await ctx.workspaceFiles.stat(auth.scope, path, signal)
+    const key = JSON.stringify([auth.owner, auth.root, path, version])
+    // Reuse the stored viewer without sharing a previous tab's abort signal.
+    return serialize(previews, key, async () => {
+      signal.throwIfAborted()
+      const record = (await listRecords(auth)).find(view => view.native && view.path === path && view.version === version)
+        ?? await allocate(auth, { path, version, placement: 'sidebar', presentation: 'full', native: true }, signal)
+      return { ...await setup(auth, record, signal), version }
+    })
   }
 
   async function rendererRpc(auth, record, body, signal) {
@@ -437,7 +452,7 @@ export function apply(ctx) {
   async function model(args, exec) {
     if (!exec.agent) throw new Error('Sequence workbench tools require an owning DSH conversation.')
     const { signal } = exec
-    const auth = await authority(exec.agent.id, signal, exec.agent)
+    const auth = await authority(exec.agent.id, signal)
     const action = args.action ?? (args.operation ? 'run' : 'context')
     if (action === 'examples') {
       return { ok: true, summary: 'Pinned public Sequence Viewer examples.', data: { examples: EXAMPLE_IDS.map(id => ({ id, prompt: starterPrompts[id] })) } }
@@ -455,7 +470,7 @@ export function apply(ctx) {
     if (action === 'open') {
       if (Boolean(args.path) === Boolean(args.exampleId)) throw new Error('Supply exactly one workspace path or public example ID.')
       const path = args.path === undefined ? undefined : await localFile(auth.root, args.path)
-      const version = path && (await ctx.workspaceFiles.stat({ sessionId: auth.owner, workspaceRoot: auth.root }, path, signal)).version
+      const version = path && (await ctx.workspaceFiles.stat(auth.scope, path, signal)).version
       const record = await allocate(auth, { ...args, path, version }, signal)
       return {
         ok: true, summary: 'Sequence viewer is opening. Use wait to confirm rendering before issuing controls.',
@@ -540,36 +555,28 @@ export function apply(ctx) {
 
   ctx.effect(() => {
     const disposeFrame = ctx.webServer.register({
-      kind: 'prefix', path: `${ROUTE}/frame`,
-      resource: async (request, peer) => {
-        try {
-          if (peer?.principal && peer.principal.kind !== 'owner') return json({ error: 'Owner access required.' }, 403)
-          const rejection = peer ? undefined : ctx.connection.requestRejection(request)
-          if (rejection !== undefined) return json({ error: 'Authenticate in DSH first.' }, rejection)
-          const [, owner, id, extra] = new URL(request.url).pathname.slice(`${ROUTE}/frame`.length).split('/')
-          if (!owner || !id || extra !== undefined) return json({ error: 'Unknown viewer frame.' }, 404)
-          const auth = await authority(decodeURIComponent(owner), request.signal)
-          const record = await readRecord(auth, id)
-          const engine = await engineFor(auth, record.id)
-          const result = await engine.request('resources/read', { uri: FRAME_URI }, request.signal)
-          return new Response(result.contents[0].text, { headers: {
-            'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-            'content-security-policy': CSP, 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
-          } })
-        } catch (error) { return json({ error: errorText(error) }, 400) }
-      },
+      kind: 'prefix', path: `${ROUTE}/frame`, auth: 'required',
+      resource: (request, peer) => ownerResponse(peer, request.signal, async signal => {
+        const [, owner, id, extra] = new URL(request.url).pathname.slice(`${ROUTE}/frame`.length).split('/')
+        if (!owner || !id || extra !== undefined) return json({ error: 'Unknown viewer frame.' }, 404)
+        const auth = await authority(decodeURIComponent(owner), signal)
+        const record = await readRecord(auth, id)
+        const engine = await engineFor(auth, record.id)
+        const result = await engine.request('resources/read', { uri: FRAME_URI }, signal)
+        return new Response(result.contents[0].text, { headers: {
+          'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+          'content-security-policy': CSP, 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+        } })
+      }),
     })
     const disposeApi = ctx.webServer.register({
-      kind: 'exact', path: `${ROUTE}/api`,
-      handler: async (request, response) => {
+      kind: 'exact', path: `${ROUTE}/api`, auth: 'required',
+      handler: async (request, response, peer) => {
         const controller = new AbortController()
         response.once('close', () => controller.abort())
-        const { signal } = controller
-        async function run() {
-          const rejection = ctx.connection.requestRejection(request)
-          if (rejection !== undefined) return json({ error: 'Authenticate in DSH first.' }, rejection)
+        const result = await ownerResponse(peer, controller.signal, async signal => {
           if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405)
-          const body = await readRequest(request)
+          const body = await readRequest(request, signal)
           const auth = await authority(body.owner, signal)
           if (body.action === 'preview') return json(await preview(auth, body, signal))
           const record = await readRecord(auth, body.viewerId)
@@ -602,9 +609,8 @@ export function apply(ctx) {
           if (body.action === 'resume') return json(await completeRelocation(auth, record, signal))
           if (body.action === 'rpc') return json({ result: await rendererRpc(auth, record, body, signal) })
           return json({ error: 'Unknown sequence workbench operation.' }, 400)
-        }
-        const result = await run().catch(error => json({ error: errorText(error) }, 400))
-        if (!signal.aborted) {
+        })
+        if (!controller.signal.aborted) {
           response.writeHead(result.status, Object.fromEntries(result.headers))
           response.end(await result.text())
         }

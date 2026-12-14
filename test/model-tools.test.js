@@ -11,6 +11,7 @@ test('focused and legacy tools resolve the same viewers and return candidates fo
   process.env.DSH_HOME = join(root, 'dsh')
   const tools = new Map()
   const agent = { id: 'routing-test', session: { header: { cwd: root } } }
+  let currentRoot = root
   let skill
   let cleanup
   const ctx = {
@@ -20,8 +21,11 @@ test('focused and legacy tools resolve the same viewers and return candidates fo
     },
     tools: { register: tool => { tools.set(tool.name, tool) } },
     webServer: { register: () => () => {} },
-    agents: new Map([[agent.id, agent]]),
-    workspaceFiles: { stat: async () => ({ version: 'fixture' }) },
+    sessions: new Map([[agent.id, agent.session]]),
+    workspaceFiles: {
+      scopeOf: async id => ({ sessionId: id, workspaceRoot: currentRoot }),
+      stat: async () => ({ version: 'fixture' }),
+    },
     effect: callback => { cleanup = callback() },
   }
   const call = (name, args) => tools.get(name).execute(args, { agent })
@@ -55,6 +59,17 @@ test('focused and legacy tools resolve the same viewers and return candidates fo
     assert.match(conflict.summary, /different viewers/)
     const explicit = await call('sequence_workbench', { action: 'status', viewerId: firstId })
     assert.equal(explicit.data.viewerId, firstId)
+
+    // DSH can move the workspace without changing the original session header.
+    currentRoot = join(root, 'other')
+    const old = await call('sequence_workbench', { action: 'status', viewerId: firstId })
+    assert.equal(old.ok, false)
+    assert.match(old.summary, /unavailable/)
+    assert.equal((await call('sequence_open', { path: '../demo.fa' })).ok, false)
+    const moved = await call('sequence_open', { path: 'demo.fa' })
+    assert.equal(moved.ok, true, moved.summary)
+    const listed = await call('sequence_workbench', { action: 'viewers' })
+    assert.deepEqual(listed.data.viewers.map(view => view.viewerId), [moved.data.viewerId])
   } finally {
     cleanup?.()
     if (previousDshHome === undefined) delete process.env.DSH_HOME

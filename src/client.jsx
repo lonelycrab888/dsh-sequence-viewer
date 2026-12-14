@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { sendRendererRpc } from './command-transport.js'
+import { readWorkbenchResponse, sendRendererRpc, WorkbenchAccessError } from './command-transport.js'
 import { BINARY_EXTENSIONS, EXTENSIONS, FRAME_ADDRESS, isViewerId, PLUGIN_ID, READ_SELECTION_TOOL, ROUTE } from './workbench-contract.js'
 import { version } from '../package.json'
 import css from './workbench.css'
@@ -13,9 +13,7 @@ async function request(owner, action, params, signal) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ owner, action, ...params }),
   })
-  const value = await response.json()
-  if (!response.ok || value.error) throw new Error(value.error ?? `HTTP ${response.status}`)
-  return value
+  return readWorkbenchResponse(response, zh)
 }
 
 const placements = new Map()
@@ -34,10 +32,13 @@ function useSetup(owner, action, identity, revision) {
   useEffect(() => {
     const controller = new AbortController()
     const params = action === 'preview' ? { address: identity } : { viewerId: identity }
-    void request(owner, action, params, controller.signal).then(
-      value => { if (!controller.signal.aborted) setReady({ owner, action, identity, revision, value }) },
-      error => { if (!controller.signal.aborted) setReady({ owner, action, identity, revision, error }) },
-    )
+    const key = { owner, action, identity, revision }
+    const failed = error => {
+      if (!controller.signal.aborted) setReady({ ...key, error })
+    }
+    void request(owner, action, params, controller.signal).then(value => {
+      if (!controller.signal.aborted) setReady({ ...key, value, failed })
+    }, failed)
     return () => controller.abort()
   }, [owner, action, identity, revision])
   return ready?.owner === owner && ready.action === action && ready.identity === identity && ready.revision === revision ? ready : null
@@ -70,7 +71,7 @@ function sceneMatch(event) {
   return meta?.plugin === PLUGIN_ID && isViewerId(meta.scene?.id) ? { id: meta.scene.id, role: 'start' } : null
 }
 
-function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
+function WorkbenchFrame({ owner, setup, failed, layout, inputActions, move }) {
   const frame = useRef(null)
   const shell = useRef(null)
   const { id, title } = setup.scene
@@ -164,6 +165,7 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
       }
       if (method === 'ui/notifications/initialized') {
         initialized = true
+        clearTimeout(initTimer)
         send({ method: 'ui/notifications/tool-result', params: setup.result })
         send({ method: 'dsh/expanded', params: { expanded: state.current.expanded } })
         return
@@ -216,21 +218,25 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
         }
         if (!controller.signal.aborted) send({ id: requestId, result })
       } catch (error) {
+        if (!controller.signal.aborted && error instanceof WorkbenchAccessError) return failed(error)
         if (!controller.signal.aborted) send({ id: requestId, error: { code: -32603, message: error.message } })
       }
     }
 
     window.addEventListener('message', onMessage, { signal: controller.signal })
+    // A denied or broken sandboxed document never sends the initialization handshake.
+    const initTimer = setTimeout(() => failed(new Error(label.frameTimeout)), 15_000)
     element.src = `${ROUTE}/frame/${encodeURIComponent(owner)}/${id}`
     return () => {
       send({ method: 'ui/resource-teardown', params: {} })
       cleanupTheme()
+      clearTimeout(initTimer)
       clearTimeout(moveTimer)
       controller.abort()
       // A late cleanup from the previous placement must not detach its successor.
       if (generation) void request(owner, 'detach', { viewerId: id, generation }).catch(() => {})
     }
-  }, [owner, setup, id, layout])
+  }, [owner, setup, failed, id, layout])
 
   function ask() {
     if (!summary?.selected) return
@@ -277,7 +283,7 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
 function LoadedFrame({ owner, viewerId, layout, inputActions, move }) {
   const [revision, setRevision] = useState(0)
   const setup = useSetup(owner, 'setup', viewerId, revision)
-  return setup?.value ? <WorkbenchFrame owner={owner} layout={layout} inputActions={inputActions} setup={setup.value} move={move} />
+  return setup?.value ? <WorkbenchFrame owner={owner} layout={layout} inputActions={inputActions} setup={setup.value} failed={setup.failed} move={move} />
     : <Pending error={setup?.error} retry={() => setRevision(revision + 1)} />
 }
 
@@ -287,7 +293,7 @@ function Preview({ sessionId, resourceAddress, content, inputActions }) {
     if (setup?.value) content.loaded(setup.value.version)
     else if (setup?.error) content.failed()
   }, [setup, content.loaded, content.failed])
-  return setup?.value ? <WorkbenchFrame owner={sessionId} layout="sidebar" inputActions={inputActions} setup={setup.value} />
+  return setup?.value ? <WorkbenchFrame owner={sessionId} layout="sidebar" inputActions={inputActions} setup={setup.value} failed={setup.failed} />
     : <Pending error={setup?.error} retry={content.reload} />
 }
 
@@ -328,7 +334,7 @@ function ChatCard({ sessionId, node, inputActions, navigation }) {
   }
   if (!setup?.value) return <Pending error={setup?.error} retry={() => setRevision(revision + 1)} />
   if (current === 'inline') return <WorkbenchFrame key={id} owner={sessionId} layout="inline"
-    inputActions={inputActions} setup={setup.value} move={move} />
+    inputActions={inputActions} setup={setup.value} failed={setup.failed} move={move} />
   return <SidebarLink title={title} open={() => navigation.open(id)} move={() => move('inline')} />
 }
 

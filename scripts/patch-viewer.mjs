@@ -114,6 +114,45 @@ export function patchViewer(runtime) {
   return patchInterface(patched, replaceOnce, replaceBlock)
 }
 
+// MCP cancellation alone does not remove the pinned engine's command waiter.
+// Stop counting a disconnected poll as a live renderer, without affecting a
+// replacement tab that has already polled for the same session.
+function patchCommandWait(source) {
+  let server = replaceOnce(source, `async (input) => {
+      const parsedInput = sequenceViewerWaitForCommandInputSchema.parse(input);`, `async (input, extra) => {
+      const parsedInput = sequenceViewerWaitForCommandInputSchema.parse(input);`)
+  server = replaceOnce(server, '        parsedInput.timeoutMs\n', '        parsedInput.timeoutMs, extra.signal\n')
+  server = replaceOnce(server, `async waitForCommand(sessionId, afterRevision, timeoutMs) {
+    const session = this.getSession(sessionId);`, `async waitForCommand(sessionId, afterRevision, timeoutMs, signal) {
+    signal.throwIfAborted();
+    const session = this.getSession(sessionId);
+    const poll = session.dshLatestPoll = Symbol();`)
+  return replaceOnce(server, `      const waiter = {
+        afterRevision,
+        resolve: resolve2,
+        timeout: setTimeout(() => {
+          session.waiters = session.waiters.filter((item) => item !== waiter);
+          resolve2(null);
+        }, timeoutMs)
+      };`, `      const waiter = {
+        afterRevision,
+        resolve(command) {
+          signal.removeEventListener("abort", expire);
+          resolve2(command);
+        },
+        timeout: setTimeout(expire, timeoutMs)
+      };
+      function expire() {
+        clearTimeout(waiter.timeout);
+        session.waiters = session.waiters.filter((item) => item !== waiter);
+        if (signal.aborted && session.dshLatestPoll === poll && !session.waiters.length) {
+          delete session.lastPolledAt;
+        }
+        waiter.resolve(null);
+      }
+      signal.addEventListener("abort", expire, { once: true });`)
+}
+
 export async function buildViewerRuntime() {
   await mkdir(new URL('views/', output), { recursive: true })
   const [upstreamCss, css, ui, compressed, upstreamServer] = await Promise.all([
@@ -127,7 +166,7 @@ export async function buildViewerRuntime() {
   const patched = replaceOnce(runtime, 'function Xse(', '\n' + ui + '\nfunction Xse(')
   // A hidden/closed DSH tab unmounts the iframe. End only that mount's
   // pending requests and retain the signed session for a later reactivation.
-  const server = replaceOnce(upstreamServer.replaceAll('\r\n', '\n'), '  return server;\n}', `  return Object.assign(server, {
+  const server = replaceOnce(patchCommandWait(upstreamServer.replaceAll('\r\n', '\n')), '  return server;\n}', `  return Object.assign(server, {
     flushDshCheckpoint: (sessionId) => commandStore.enqueue(sessionId, { action: "dsh_flush_checkpoint" }, 10000),
     hasDshPoll(sessionId, since) {
       const session = commandStore.sessions.get(sessionId);

@@ -4,6 +4,7 @@ import { describeFile } from './workbench-ui.js'
 export const zh = navigator.language.toLowerCase().startsWith('zh')
 export const label = zh ? {
   title: '序列与比对工作台', loading: '正在打开工作台…', retry: '重试', failed: '无法打开查看器',
+  frameTimeout: '查看器未能启动，请检查 DSH 连接和登录状态后重试。',
   open: '移回对话', right: '移至右栏', back: '移回对话', close: '退出全屏', show: '查看右栏',
   ask: '询问选区', expand: '全屏查看', copied: '选区引用已加入对话草稿', dismiss: '关闭提示',
   moving: '正在保存并移动查看器…', asking: '正在引用选区…',
@@ -11,6 +12,7 @@ export const label = zh ? {
   draft: '无法写入对话草稿，请先打开对应的对话。', sidebar: '右栏查看器',
 } : {
   title: 'Sequence & alignment workbench', loading: 'Opening workbench…', retry: 'Retry', failed: 'Couldn’t open viewer',
+  frameTimeout: 'The viewer did not start. Check your DSH connection and sign-in, then try again.',
   open: 'Move to chat', right: 'Move to sidebar', back: 'Move to chat', close: 'Exit full screen', show: 'Show in sidebar',
   ask: 'Ask about selection', expand: 'Full screen', copied: 'Selection added to the chat draft', dismiss: 'Dismiss',
   moving: 'Saving and moving viewer…', asking: 'Adding selection…',

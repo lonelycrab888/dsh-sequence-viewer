@@ -7,8 +7,9 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { gunzipSync } from 'node:zlib'
-import { sendRendererRpc } from '../src/command-transport.js'
-import { apply } from '../src/index.js'
+import { readWorkbenchResponse, sendRendererRpc, WorkbenchAccessError } from '../src/command-transport.js'
+import { apply, inject } from '../src/index.js'
+import { ROUTE } from '../src/workbench-contract.js'
 
 const POLL = 'sequence.wait_for_viewer_command'
 const COMPLETE = 'sequence.complete_viewer_command'
@@ -32,7 +33,13 @@ async function workbench(t) {
   process.env.DSH_HOME = join(root, 'state')
   const agent = { id: 'command-test', session: { header: { cwd: root } } }
   const tools = new Map()
-  let api, dispose
+  const routes = new Map()
+  const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  const workspaceFiles = {
+    scopeOf: async id => id === agent.id ? { sessionId: id, workspaceRoot: root } : undefined,
+    stat: async () => ({ version: 'v1' }),
+  }
+  let dispose
   t.after(async () => {
     dispose?.()
     if (home === undefined) delete process.env.DSH_HOME
@@ -44,17 +51,16 @@ async function workbench(t) {
     inject() {},
     effect: fn => { dispose = fn() },
     tools: { register: tool => tools.set(tool.name, tool) },
-    agents: new Map([[agent.id, agent]]),
-    workspaceFiles: { stat: async () => ({ version: 'v1' }) },
-    connection: { requestRejection() {} },
-    webServer: { register: route => { if (route.handler) api = route.handler; return () => {} } },
+    sessions: new Map([[agent.id, agent.session]]),
+    workspaceFiles,
+    sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: root }) },
+    webServer: { register: route => { routes.set(route.path, route); return () => routes.delete(route.path) } },
   })
   const call = args => tools.get('sequence_workbench').execute(args, { agent })
   const opened = await tools.get('sequence_open').execute({ path: 'example.fa', placement: 'sidebar' }, { agent })
   assert.equal(opened.ok, true, opened.summary)
   const { viewerId } = opened.data
-  async function post(action, details = {}) {
-    const body = JSON.stringify({ owner: agent.id, viewerId, action, ...details })
+  async function api(peer, body) {
     const req = Readable.from([Buffer.from(body)])
     req.method = 'POST'
     req.headers = { 'content-type': 'application/json' }
@@ -62,8 +68,13 @@ async function workbench(t) {
     let result
     res.writeHead = status => { res.status = status }
     res.end = text => { result = JSON.parse(text) }
-    await api(req, res)
-    assert.equal(res.status, 200, result?.error)
+    await routes.get(ROUTE + '/api').handler(req, res, peer)
+    return { status: res.status, result }
+  }
+  async function post(action, details = {}) {
+    const body = JSON.stringify({ owner: agent.id, viewerId, action, ...details })
+    const { status, result } = await api(ownerPeer, body)
+    assert.equal(status, 200, result?.error)
     return result
   }
   const setup = await post('setup')
@@ -76,11 +87,157 @@ async function workbench(t) {
   }
   const resourceUri = setup.result._meta['openai/viewerFile'].primaryFile.uri
   return {
-    sessionId, rpc, post,
+    sessionId, rpc, post, routes, api, ownerPeer, viewerId, workspaceFiles, owner: agent.id,
+    focused: (name, args) => tools.get(name).execute({ viewerId, ...args }, { agent }),
     mount: () => rpc('sequence.update_viewer_lifecycle', { resourceUri, status: 'loading' }),
     model: action => call({ action, viewerId }),
   }
 }
+
+test('DSH 0.3 authenticates both routes and only the live owner can access the viewer', async t => {
+  const { routes, api, ownerPeer, viewerId, owner } = await workbench(t)
+  assert.ok(!inject.includes('connection'))
+  const frame = routes.get(ROUTE + '/frame')
+  assert.equal(frame.kind, 'prefix')
+  assert.equal(frame.auth, 'required')
+  assert.equal(routes.get(ROUTE + '/api').kind, 'exact')
+  assert.equal(routes.get(ROUTE + '/api').auth, 'required')
+  const request = new Request('http://localhost' + frame.path + '/' + owner + '/' + viewerId)
+  for (const [peer, expected] of [
+    [undefined, 401], [{}, 403],
+    [{ principal: { kind: 'guest' }, signal: ownerPeer.signal }, 403],
+    [{ ...ownerPeer, signal: AbortSignal.abort() }, 401],
+  ]) {
+    // Even an in-process resource read must reject before looking up the viewer.
+    assert.equal((await frame.resource(request, peer)).status, expected)
+    assert.equal((await api(peer, 'not JSON')).status, expected)
+    assert.equal((await api(peer, JSON.stringify({ owner, viewerId, action: 'setup', peer: ownerPeer }))).status, expected)
+  }
+  const response = await frame.resource(request, ownerPeer)
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-security-policy'), /sandbox allow-scripts/)
+  assert.match(await response.text(), /DecompressionStream/)
+  const other = await api(ownerPeer, JSON.stringify({ owner: 'unknown', viewerId, action: 'setup' }))
+  assert.equal(other.status, 400)
+  assert.match(other.result.error, /owning DSH conversation/)
+})
+
+test('revoking a DSH peer cancels its outstanding renderer poll', { timeout: 4000 }, async t => {
+  const { mount, api, model, ownerPeer, owner, viewerId, sessionId } = await workbench(t)
+  await mount()
+  const controller = new AbortController()
+  const pending = api({ ...ownerPeer, signal: controller.signal }, JSON.stringify({
+    owner, viewerId, action: 'rpc', method: 'tools/call',
+    params: { name: POLL, arguments: { sessionId, afterRevision: 0, timeoutMs: 8000 } },
+  }))
+  assert.equal((await model('wait')).data.viewerReady, true)
+  controller.abort()
+  const { status, result } = await pending
+  assert.equal(status, 401)
+  assert.deepEqual(Object.keys(result), ['error'])
+  assert.equal((await model('status')).data.viewerReady, false)
+})
+
+test('cancelling an older poll does not mark a replacement viewer offline', { timeout: 4000 }, async t => {
+  const { mount, api, model, rpc, ownerPeer, owner, viewerId, sessionId } = await workbench(t)
+  await mount()
+  const controller = new AbortController()
+  const pending = api({ ...ownerPeer, signal: controller.signal }, JSON.stringify({
+    owner, viewerId, action: 'rpc', method: 'tools/call',
+    params: { name: POLL, arguments: { sessionId, afterRevision: 0, timeoutMs: 8000 } },
+  }))
+  assert.equal((await model('wait')).data.viewerReady, true)
+  await mount()
+  await rpc(POLL, { afterRevision: 0, timeoutMs: 0 })
+  controller.abort()
+  assert.equal((await pending).status, 401)
+  assert.equal((await model('status')).data.viewerReady, true)
+})
+
+test('read-only DSH sessions reject workspace writes from both tools and the iframe', async t => {
+  const { focused, ownerPeer, owner, viewerId, sessionId, api } = await workbench(t)
+  const model = await focused('sequence_export', { format: 'fasta', workspacePath: 'output.fa' })
+  assert.equal(model.ok, false)
+  assert.match(model.summary, /read-only/)
+  const { status, result } = await api(ownerPeer, JSON.stringify({
+    owner, viewerId, action: 'rpc', method: 'tools/call',
+    params: { name: 'sequence.prepare_workspace_export', arguments: { sessionId } },
+  }))
+  assert.equal(status, 400)
+  assert.match(result.error, /read-only/)
+})
+
+test('selection and feature tools round-trip through authenticated renderer commands', { timeout: 6000 }, async t => {
+  const { rpc, model, mount, focused, sessionId } = await workbench(t)
+  await mount()
+  let afterRevision = 0
+  async function roundTrip(name, args, action, state) {
+    const poll = rpc(POLL, { afterRevision, timeoutMs: 1500 })
+    assert.equal((await model('wait')).data.viewerReady, true)
+    const response = focused(name, args)
+    const { command } = await poll
+    assert.equal(command?.action, action)
+    afterRevision = command.revision
+    await rpc(COMPLETE, { commandId: command.commandId, applied: true, message: 'live', state })
+    const result = await response
+    assert.equal(result.ok, true, result.summary)
+    return { request: command.request, data: result.data }
+  }
+  const target = { kind: 'sequence-range', start: 2, end: 3 }
+  const context = { sessionId, status: 'ready', revision: 'rev-1', sections: { selection: { activeTarget: target } } }
+  const selection = await roundTrip('sequence_read_selection', { expectedRevision: 'rev-1' }, 'get_context', { context })
+  assert.equal(selection.request.expectedRevision, 'rev-1')
+  assert.equal(selection.request.scope, 'selection')
+  assert.deepEqual(selection.data.sections.selection.activeTarget, target)
+  const query = { target: 'features', items: [{ label: 'DemoLabel', start: 2, end: 3 }] }
+  const features = await roundTrip('sequence_find_features', { query: 'DemoLabel' }, 'query_viewer', { query })
+  assert.equal(features.request.target, 'features')
+  assert.equal(features.request.query, 'DemoLabel')
+  assert.deepEqual(features.data.result.items, query.items)
+})
+
+test('a cancelled file preview cannot cancel the next preview for the same version', { timeout: 4000 }, async t => {
+  const { workspaceFiles, api, ownerPeer, owner, model } = await workbench(t)
+  const lookups = [Promise.withResolvers(), Promise.withResolvers()]
+  const versions = [Promise.withResolvers(), Promise.withResolvers()]
+  let count = 0
+  workspaceFiles.stat = () => {
+    lookups[count].resolve()
+    return versions[count++].promise
+  }
+  const controller = new AbortController()
+  const body = JSON.stringify({ owner, action: 'preview', address: 'dsh-resource://file/session/' + owner + '/example.fa' })
+  const first = api({ ...ownerPeer, signal: controller.signal }, body)
+  await lookups[0].promise
+  const second = api(ownerPeer, body)
+  await lookups[1].promise
+  for (const version of versions) version.resolve({ version: 'v1' })
+  await Promise.resolve()
+  controller.abort()
+  assert.equal((await first).status, 401)
+  const { status, result } = await second
+  assert.equal(status, 200, result?.error)
+  assert.equal(result.version, 'v1')
+  const native = (await model('viewers')).data.viewers.filter(view => view.native)
+  assert.deepEqual(native.map(view => view.viewerId), [result.scene.id])
+})
+
+test('DSH plain-text rejections are actionable and are never retried as network errors', async () => {
+  for (const [status, message] of [[401, /身份验证/], [403, /所有者/], [503, /暂不可用/]]) {
+    let attempts = 0
+    const request = () => {
+      attempts++
+      return readWorkbenchResponse(new Response('rejected', { status }), true)
+    }
+    await assert.rejects(sendRendererRpc('tools/call', { name: POLL }, new AbortController().signal, request),
+      error => error instanceof WorkbenchAccessError && message.test(error.message))
+    assert.equal(attempts, 1)
+  }
+  await assert.rejects(readWorkbenchResponse(new Response('unauthorized', { status: 401 }), false), /authenticate/)
+  await assert.rejects(readWorkbenchResponse(new Response('<html>error</html>', { status: 502 }), false), /HTTP 502/)
+  await assert.rejects(readWorkbenchResponse(Response.json({ error: 'File unavailable' }, { status: 400 })), /File unavailable/)
+  assert.deepEqual(await readWorkbenchResponse(Response.json({ ok: true })), { ok: true })
+})
 
 test('an idle sidebar answers wait → context → status without a renderer timer', { timeout: 8000 }, async t => {
   const { sessionId, rpc, mount, model } = await workbench(t)
@@ -188,6 +345,22 @@ test('idle viewers share HTTP slots and never queue a completion behind polls', 
   assert.deepEqual(starts.map(([i]) => i), polls.map((_, i) => i))
   assert.ok(starts[3][1] > 0 && starts[3][1] < 1000)
   assert.equal(args.arguments.timeoutMs, 1000)
+})
+
+test('unmounting a queued viewer releases it immediately without sending a stale poll', { timeout: 2000 }, async () => {
+  const blocked = Promise.withResolvers()
+  const queued = new AbortController()
+  const send = (signal, callback) => sendRendererRpc('tools/call', { name: POLL }, signal, callback)
+  const active = Array.from({ length: 3 }, () => send(new AbortController().signal, () => blocked.promise))
+  try {
+    const cancelled = send(queued.signal, () => assert.fail('unmounted viewer polled'))
+    queued.abort()
+    await assert.rejects(cancelled, { name: 'AbortError' })
+  } finally {
+    blocked.resolve()
+    await Promise.all(active)
+  }
+  assert.equal(await send(new AbortController().signal, () => 'ready'), 'ready')
 })
 
 test('a lost poll response retries the same revision within the read deadline', async t => {
