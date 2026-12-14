@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { sendRendererRpc } from './command-transport.js'
 import { BINARY_EXTENSIONS, EXTENSIONS, FRAME_ADDRESS, isViewerId, PLUGIN_ID, READ_SELECTION_TOOL, ROUTE } from './workbench-contract.js'
 import { version } from '../package.json'
 import css from './workbench.css'
@@ -94,6 +95,7 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
     let mode = layout === 'sidebar' ? 'fullscreen' : 'inline'
     const send = message => element.contentWindow?.postMessage({ jsonrpc: '2.0', ...message }, '*')
     const modes = layout === 'sidebar' && !state.current.move ? ['fullscreen'] : ['inline', 'fullscreen']
+    let generation
     let resuming = false
 
     function setMode(next) {
@@ -153,12 +155,16 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
           }
           case 'tools/call':
           case 'resources/read':
-            result = (await request(owner, 'rpc', { viewerId: id, method, params }, controller.signal)).result
-            if (!resuming && params.name === 'sequence.update_viewer_lifecycle' && params.arguments?.status === 'loading' && !result.isError) {
-              resuming = true
-              void request(owner, 'resume', { viewerId: id }, controller.signal).catch(error => {
-                if (!controller.signal.aborted) setNotice(error.message)
-              })
+            result = (await sendRendererRpc(method, params, controller.signal, (input, signal) =>
+              request(owner, 'rpc', { viewerId: id, method, params: input }, signal))).result
+            if (params.name === 'sequence.update_viewer_lifecycle' && params.arguments?.status === 'loading' && !result.isError) {
+              generation = result.structuredContent?.generation
+              if (!resuming) {
+                resuming = true
+                void request(owner, 'resume', { viewerId: id }, controller.signal).catch(error => {
+                  if (!controller.signal.aborted) setNotice(error.message)
+                })
+              }
             }
             break
           default:
@@ -176,6 +182,8 @@ function WorkbenchFrame({ owner, setup, layout, inputActions, move }) {
       send({ method: 'ui/resource-teardown', params: {} })
       if (container.hasAttribute('popover')) container.hidePopover()
       controller.abort()
+      // A late cleanup from the previous placement must not detach its successor.
+      if (generation) void request(owner, 'detach', { viewerId: id, generation }).catch(() => {})
     }
   }, [owner, setup, id, layout])
 

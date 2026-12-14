@@ -67,6 +67,8 @@ export async function connectEngine(root, stateDirectory) {
       tools: new Map(tools.map(tool => [tool.name, tool])),
       call: (name, args, signal) => request('tools/call', { name, arguments: args }, signal),
       flushCheckpoint: sessionId => server.flushDshCheckpoint(sessionId),
+      hasPoll: (sessionId, since) => server.hasDshPoll(sessionId, since),
+      detach: (sessionId, uri, generation) => server.detachDshViewer(sessionId, uri, generation),
       close: () => server.close(),
     }
   } catch (error) {

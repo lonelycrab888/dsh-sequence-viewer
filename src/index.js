@@ -478,11 +478,21 @@ export function apply(ctx) {
     }
     const engine = await engineFor(auth, record.id)
     if (action === 'status' || action === 'wait') {
-      const deadline = Date.now() + (action === 'wait' ? 12_000 : 0)
+      // The engine's 35s lease can outlive a disconnected renderer. For wait,
+      // require an open poll or a new poll observed during this call. A status
+      // snapshot also admits a recent poll while its reply is being processed.
+      const started = Date.now()
+      const deadline = started + (action === 'wait' ? 12_000 : 0)
+      const since = action === 'wait' ? started : started - 5000
       let status
       do {
         status = await lifecycle(engine, record, signal)
-        if (status.data?.status !== 'loading' || Date.now() >= deadline) break
+        if (status.data?.status === 'ready' && !engine.hasPoll(record.sessionId, since)) {
+          status.data.status = 'unavailable'
+          status.summary = 'Waiting for the Sequence viewer to poll for commands. Activate its card or sidebar tab.'
+        }
+        const retryable = status.data?.status === 'loading' || (status.data?.status === 'unavailable' && !status.data.code)
+        if (!retryable || Date.now() >= deadline) break
         await delay(200, undefined, { signal })
       } while (true)
       return { ...status, data: { ...status.data, viewerReady: status.data?.status === 'ready', viewerId: record.id } }
@@ -568,6 +578,12 @@ export function apply(ctx) {
           if (body.action === 'preview') return json(await preview(auth, body, signal))
           const record = await readRecord(auth, body.viewerId)
           if (body.action === 'setup') return json(await setup(auth, record, signal))
+          if (body.action === 'detach') {
+            if (!isViewerId(body.generation)) throw new Error('Invalid viewer mount generation.')
+            const engine = await engineFor(auth, record.id)
+            engine.detach(record.sessionId, sourceUri(record), body.generation)
+            return json({ ok: true })
+          }
           if (body.action === 'selection') {
             const engine = await engineFor(auth, record.id)
             const result = assertResult(await engine.call(CONTEXT, {

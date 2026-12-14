@@ -88,6 +88,15 @@ export function patchViewer(runtime) {
     if (!row.endsWith(':null]})}')) throw new Error('The upstream residue row has a new structure.')
     return row.slice(0, -':null]})}'.length) + `:null,${track}]})}`
   })
+  // Wait inside the command store, which wakes immediately on enqueue. Sleeping
+  // in an idle iframe can outlast the 5s read deadline on Desktop. Keep the old
+  // one-second idle cadence and release HTTP slots regularly for other viewers.
+  patched = replaceOnce(patched, 'afterRevision:a,sessionId:t,timeoutMs:0},name:tne',
+    'afterRevision:a,sessionId:t,timeoutMs:1000},name:tne')
+  patched = replaceOnce(patched,
+    'if(o==null){A=r;try{await _9(1e3,r.signal)}finally{A===r&&(A=void 0)}continue}',
+    'if(o==null)continue;')
+
   // Handle a private move command in the existing acknowledged viewer queue.
   patched = replaceOnce(patched, 'a=rne.safeParse(i);return a.success?',
     'a=rne.safeParse(i);if(i.action===`dsh_flush_checkpoint`)return {action:i.action,commandId:n,revision:r};return a.success?')
@@ -111,8 +120,23 @@ export async function buildViewerRuntime() {
     readFile(new URL('server.mjs', source), 'utf8'),
   ])
   const patched = patchViewer(gunzipSync(compressed).toString('utf8'))
-  const server = replaceOnce(upstreamServer, '  return server;\n}',
-    '  return Object.assign(server, { flushDshCheckpoint: (sessionId) => commandStore.enqueue(sessionId, { action: "dsh_flush_checkpoint" }, 10000) });\n}')
+  // A hidden/closed DSH tab unmounts the iframe. End only that mount's
+  // pending requests and retain the signed session for a later reactivation.
+  const server = replaceOnce(upstreamServer.replaceAll('\r\n', '\n'), '  return server;\n}', `  return Object.assign(server, {
+    flushDshCheckpoint: (sessionId) => commandStore.enqueue(sessionId, { action: "dsh_flush_checkpoint" }, 10000),
+    hasDshPoll(sessionId, since) {
+      const session = commandStore.sessions.get(sessionId);
+      return session?.waiters.length > 0 || session?.lastPolledAt >= since;
+    },
+    detachDshViewer(sessionId, resourceUri, generation) {
+      const session = commandStore.sessions.get(sessionId);
+      if (!session?.mount || session.mount.generation !== generation || session.failure) return;
+      commandStore.failMount(sessionId, resourceUri, generation, {
+        message: "The Sequence viewer is not mounted. Activate it and check the current state before repeating a command."
+      });
+    }
+  });
+}`)
   await Promise.all([
     writeFile(new URL('server.mjs', output), server),
     copyFile(new URL('views/styles.css', source), new URL('views/styles.css', output)),

@@ -53,12 +53,18 @@ dsh web
 | Action | 用途 |
 | --- | --- |
 | `open` | 按 `path` 打开工作区文件，或按 `exampleId` 获取固定的公共样例。支持 `placement: "inline"` 或 `"sidebar"`。 |
-| `viewers` / `status` / `wait` | 查找当前会话的查看器并确认渲染状态。 |
+| `viewers` / `status` / `wait` | 列出查看器、读取当前状态，或等待查看器接收命令。 |
 | `context` | 使用 `viewerId` 及可选的 `arguments.sections` 或 `expectedRevision` 读取实时状态。 |
 | `operations` / `help` | 列出可用的上游操作，按 `operation` 查看输入结构。 |
 | `run` | 用 `operation` 和 `arguments` 执行查询、控制、分析、编辑、导出、保存或恢复。插件绑定引擎会话 ID。 |
 | `move` | 移动对话中已经打开的查看器。 |
 | `examples` | 列出 ENA、UniProtKB、NCBI 和 Rfam 的固定样例及后续工作流。 |
+
+### 查看器就绪与恢复
+
+打开文件或切换位置后，用同一个 `viewerId` 调用 `wait`。它最多等待 12 秒，确认查看器正在等待命令，或在本次等待期间发起了新的轮询。只有 `viewerReady: true` 时才继续读取或控制。只想查看即时状态时用 `status`。
+
+侧栏标签隐藏或关闭后，查看器可能显示 `unavailable`。重新激活相应卡片或标签，再用原来的 ID 调用 `wait`。若上次命令没有收到确认，先核对当前界面或导出结果，再决定是否重试编辑、导出等操作。
 
 ### 显示设置与工具参数
 
