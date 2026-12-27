@@ -12,6 +12,12 @@ test('validates session-bound file addresses and keeps later suffixes intact', (
   })
   assert.equal(sessionFile('dsh-resource://file/absolute/sub/demo.fasta'), null)
   assert.equal(sessionFile('dsh-resource://file/session/example/%Q0'), null)
+  assert.deepEqual(sessionFile('dsh-resource://file/session/s//folder/a%3Fb.gb?host=remote%2B1#details'), {
+    sessionId: 's', path: '/folder/a?b.gb', hostId: 'remote+1',
+  })
+  assert.deepEqual(sessionFile('dsh-resource://file/session/s//folder/file.gb?view=1#?host=remote'), {
+    sessionId: 's', path: '/folder/file.gb',
+  })
   for (const extension of ['fasta', 'fasta.gz', 'fastq.gz', 'gbff', 'dna', 'abi', 'scf', 'clw', 'stockholm', 'afa', 'aln-fasta']) {
     assert.ok(EXTENSIONS.includes(extension))
   }

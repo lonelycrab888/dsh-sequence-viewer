@@ -35,7 +35,9 @@
   overflow: hidden;
 }
 .sw-frame.sw-sidebar {
-  height: max(250px, calc(100dvh - 138px));
+  /* DSH sizes document previews and standalone tabs below different toolbars. */
+  height: 100%;
+  min-height: 0;
   border: 0;
   border-radius: 0;
   box-shadow: none;

@@ -16,12 +16,15 @@ export const BINARY_EXTENSIONS = ['ab1', 'abi', 'scf', 'dna', ...text.flatMap(ex
 export const EXTENSIONS = [...text, ...BINARY_EXTENSIONS]
 
 export function sessionFile(address) {
-  const match = /^dsh-resource:\/\/file\/session\/([^/]+)\/([^?#]+)(?:[?#].*)?$/.exec(address)
+  if (typeof address !== 'string') return null
+  const match = /^dsh-resource:\/\/file\/session\/([^/?#]+)\/([^?#]+)(?:\?([^#]*))?(?:#.*)?$/.exec(address)
   if (!match) return null
   try {
+    const hostId = new URLSearchParams(match[3]).getAll('host').find(Boolean)
     return {
       sessionId: decodeURIComponent(match[1]),
       path: match[2].split('/').map(decodeURIComponent).join('/'),
+      ...(hostId ? { hostId } : {}),
     }
   } catch {
     return null

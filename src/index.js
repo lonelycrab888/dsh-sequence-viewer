@@ -26,6 +26,7 @@ const operationNotes = {
 }
 const MAX_REQUEST = 24 * 1024 * 1024
 const MAX_VIEWERS = 256
+const LOCAL_ONLY = 'Sequence Viewer requires a single local DSH workspace. Switch to a local workspace and try again.'
 
 const workspaceWriters = new Set([
   'sequence.create_workspace_export_directory', 'sequence.prepare_workspace_export',
@@ -210,10 +211,32 @@ export function apply(ctx) {
     // Follow the file tree's current root, including moves and restored sessions.
     const scope = await ctx.workspaceFiles.scopeOf(owner, signal)
     if (!scope || scope.sessionId !== owner) throw new Error('Open the owning DSH conversation.')
-    const root = await realpath(scope.workspaceRoot)
-    if (!(await stat(root)).isDirectory()) throw new Error('A local DSH workspace is required.')
+    // DSH 0.4 binds each root to its host. The engine uses a single local
+    // filesystem root. Never interpret a remote path as a local one.
+    const usesLocations = 'roots' in scope
+    let rootDir
+    if (usesLocations) {
+      const local = Array.isArray(scope.roots) ? scope.roots.filter(binding => binding?.host?.kind === 'local') : []
+      if (local.length !== 1) throw new Error(LOCAL_ONLY)
+      rootDir = local[0].rootDir
+    } else {
+      rootDir = scope.workspaceRoot // DSH 0.3
+    }
+    if (typeof rootDir !== 'string' || !isAbsolute(rootDir) || rootDir.includes('\0')) throw new Error(LOCAL_ONLY)
+    // Keep DSH's spelling for the policy check, and the canonical path for
+    // filesystem containment and persisted viewer identities.
+    const root = await realpath(rootDir)
+    if (!(await stat(root)).isDirectory()) throw new Error(LOCAL_ONLY)
     signal?.throwIfAborted()
-    return { owner, root, scope }
+    return { owner, root, rootDir, scope, usesLocations }
+  }
+
+  async function workspaceFile(auth, input, signal) {
+    const path = await localFile(auth.root, input)
+    // Pass the original scope through unchanged. Only 0.3 takes a string.
+    const location = auth.usesLocations ? { path } : path
+    const { version } = await ctx.workspaceFiles.stat(auth.scope, location, signal)
+    return { path, version }
   }
 
   function requireWrite(auth) {
@@ -222,7 +245,7 @@ export function apply(ctx) {
     if (!['workspace-write', 'danger-full-access'].includes(policy?.mode)) {
       throw new Error('The DSH session is read-only for workspace files.')
     }
-    if (policy.workspaceRoot !== auth.scope.workspaceRoot) throw new Error('The DSH workspace has changed. Reopen the viewer.')
+    if (policy.workspaceRoot !== auth.rootDir) throw new Error('The DSH workspace has changed. Reopen the viewer.')
   }
 
   function engineFor(auth, id) {
@@ -409,8 +432,8 @@ export function apply(ctx) {
   async function preview(auth, body, signal) {
     const file = sessionFile(body.address)
     if (!file || file.sessionId !== auth.owner) throw new Error('Invalid session resource address.')
-    const path = await localFile(auth.root, file.path)
-    const { version } = await ctx.workspaceFiles.stat(auth.scope, path, signal)
+    if (file.hostId !== undefined) throw new Error(LOCAL_ONLY)
+    const { path, version } = await workspaceFile(auth, file.path, signal)
     const key = JSON.stringify([auth.owner, auth.root, path, version])
     // Reuse the stored viewer without sharing a previous tab's abort signal.
     return serialize(previews, key, async () => {
@@ -469,9 +492,8 @@ export function apply(ctx) {
     }
     if (action === 'open') {
       if (Boolean(args.path) === Boolean(args.exampleId)) throw new Error('Supply exactly one workspace path or public example ID.')
-      const path = args.path === undefined ? undefined : await localFile(auth.root, args.path)
-      const version = path && (await ctx.workspaceFiles.stat(auth.scope, path, signal)).version
-      const record = await allocate(auth, { ...args, path, version }, signal)
+      const file = args.path === undefined ? {} : await workspaceFile(auth, args.path, signal)
+      const record = await allocate(auth, { ...args, ...file }, signal)
       return {
         ok: true, summary: 'Sequence viewer is opening. Use wait to confirm rendering before issuing controls.',
         scene: scene(record), data: {

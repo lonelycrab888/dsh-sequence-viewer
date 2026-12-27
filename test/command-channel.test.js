@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -35,9 +35,15 @@ async function workbench(t) {
   const tools = new Map()
   const routes = new Map()
   const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  const scope = { sessionId: agent.id, roots: [{ host: { kind: 'local' }, rootDir: root }] }
+  const policy = { mode: 'read-only', workspaceRoot: root }
   const workspaceFiles = {
-    scopeOf: async id => id === agent.id ? { sessionId: id, workspaceRoot: root } : undefined,
-    stat: async () => ({ version: 'v1' }),
+    scopeOf: async id => id === agent.id ? scope : undefined,
+    stat: async (received, location) => {
+      assert.equal(received, scope)
+      assert.deepEqual(location, { path: join(root, 'example.fa') })
+      return { absolutePath: location.path, version: 'v1' }
+    },
   }
   let dispose
   t.after(async () => {
@@ -53,7 +59,7 @@ async function workbench(t) {
     tools: { register: tool => tools.set(tool.name, tool) },
     sessions: new Map([[agent.id, agent.session]]),
     workspaceFiles,
-    sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: root }) },
+    sandboxPolicy: { resolve: () => policy },
     webServer: { register: route => { routes.set(route.path, route); return () => routes.delete(route.path) } },
   })
   const call = args => tools.get('sequence_workbench').execute(args, { agent })
@@ -88,13 +94,135 @@ async function workbench(t) {
   const resourceUri = setup.result._meta['openai/viewerFile'].primaryFile.uri
   return {
     sessionId, rpc, post, routes, api, ownerPeer, viewerId, workspaceFiles, owner: agent.id,
+    call, scope, policy, root,
     focused: (name, args) => tools.get(name).execute({ viewerId, ...args }, { agent }),
     mount: () => rpc('sequence.update_viewer_lifecycle', { resourceUri, status: 'loading' }),
     model: action => call({ action, viewerId }),
   }
 }
 
-test('DSH 0.3 authenticates both routes and only the live owner can access the viewer', async t => {
+test('DSH 0.4 opens files, lists viewers and catalogs, and previews versioned GenBank resources', async t => {
+  const { call, owner, post, root, scope, viewerId, workspaceFiles } = await workbench(t)
+  const name = 'sample #1.gb'
+  const path = join(root, name)
+  await writeFile(path, 'LOCUS       TEST       4 bp    DNA     linear   SYN 01-JAN-2000\nORIGIN\n        1 acgt\n//\n')
+  const address = 'dsh-resource://file/session/' + owner + '/' + path.split('/').map(encodeURIComponent).join('/')
+  let version = 'gb-v1'
+  let calls = 0
+  workspaceFiles.stat = async (received, location, signal) => {
+    assert.equal(received, scope)
+    assert.deepEqual(location, { path })
+    if (signal) signal.throwIfAborted()
+    calls++
+    return { absolutePath: path, version }
+  }
+  const opened = await call({ action: 'open', path: name })
+  assert.equal(opened.ok, true, opened.summary)
+  assert.equal(opened.scene.title, name)
+  const preview = await post('preview', { address })
+  assert.equal(preview.version, version)
+  assert.equal(preview.scene.placement, 'sidebar')
+  assert.equal(preview.scene.title, name)
+  assert.equal((await post('preview', { address })).scene.id, preview.scene.id)
+  version = 'gb-v2'
+  const updated = await post('preview', { address })
+  assert.notEqual(updated.scene.id, preview.scene.id)
+  assert.equal(updated.version, version)
+  const viewers = await call({ action: 'viewers' })
+  assert.deepEqual(new Set(viewers.data.viewers.map(item => item.viewerId)),
+    new Set([viewerId, opened.scene.id, preview.scene.id, updated.scene.id]))
+  assert.ok((await call({ action: 'examples' })).data.examples.length > 0)
+  assert.ok((await call({ action: 'operations' })).data.operations.some(item => item.name === 'sequence.get_context'))
+  assert.equal(calls, 4)
+})
+
+test('DSH 0.4 never treats remote or invalid bindings as a local workspace', async t => {
+  const { api, call, owner, ownerPeer, root, scope, workspaceFiles } = await workbench(t)
+  let stats = 0
+  workspaceFiles.stat = async () => { stats++; return { version: 'unexpected' } }
+  const address = 'dsh-resource://file/session/' + owner + '/example.fa?view=full&host=remote%201#preview'
+  const preview = await api(ownerPeer, JSON.stringify({ owner, action: 'preview', address }))
+  assert.equal(preview.status, 400)
+  assert.match(preview.result.error, /local DSH workspace/)
+  const local = { host: { kind: 'local' }, rootDir: root }
+  const remote = { host: { kind: 'exec-host', id: 'remote 1' }, rootDir: root }
+  // Neither a stale session header nor a legacy field can authorize a 0.4 path.
+  for (const roots of [null, [], [remote], [local, local], [{ host: local.host }], [{ ...local, rootDir: '.' }]]) {
+    workspaceFiles.scopeOf = async () => ({ ...scope, workspaceRoot: root, roots })
+    const result = await call({ action: 'open', path: 'example.fa' })
+    assert.equal(result.ok, false)
+    assert.match(result.summary, /local DSH workspace/)
+  }
+  assert.equal(stats, 0)
+})
+
+test('DSH 0.4 file access errors do not trigger a retry with the legacy signature', async t => {
+  const { call, scope, workspaceFiles, root, owner, api, ownerPeer } = await workbench(t)
+  const locations = []
+  workspaceFiles.stat = async (received, location) => {
+    assert.equal(received, scope)
+    locations.push(location)
+    throw new Error('Workspace file access denied.')
+  }
+  const opened = await call({ action: 'open', path: 'example.fa' })
+  assert.equal(opened.ok, false)
+  assert.match(opened.summary, /access denied/)
+  const address = 'dsh-resource://file/session/' + owner + '/example.fa'
+  const preview = await api(ownerPeer, JSON.stringify({ owner, action: 'preview', address }))
+  assert.equal(preview.status, 400)
+  assert.match(preview.result.error, /access denied/)
+  const path = join(root, 'example.fa')
+  assert.deepEqual(locations, [{ path }, { path }])
+  assert.equal((await call({ action: 'viewers' })).data.viewers.length, 1)
+})
+
+test('DSH 0.4 confines files to the current local root and invalidates viewers after a move', async t => {
+  const { call, model, root, scope, workspaceFiles } = await workbench(t)
+  const next = join(root, 'new')
+  await mkdir(next)
+  await writeFile(join(next, 'example.fa'), '>new\nACGT\n')
+  await symlink(join(root, 'example.fa'), join(next, 'outside.fa'))
+  scope.roots = [{ host: { kind: 'exec-host', id: 'remote' }, rootDir: root }, { host: { kind: 'local' }, rootDir: next }]
+  let stats = 0
+  workspaceFiles.stat = async (received, location) => {
+    assert.equal(received, scope)
+    assert.deepEqual(location, { path: join(next, 'example.fa') })
+    stats++
+    return { version: 'new' }
+  }
+  assert.match((await model('status')).summary, /unavailable/)
+  assert.deepEqual((await call({ action: 'viewers' })).data.viewers, [])
+  for (const path of ['../example.fa', 'outside.fa']) {
+    assert.match((await call({ action: 'open', path })).summary, /outside this DSH workspace/)
+  }
+  const moved = await call({ action: 'open', path: 'example.fa' })
+  assert.equal(moved.ok, true, moved.summary)
+  assert.equal(stats, 1)
+})
+
+test('DSH 0.4 allows writes only while the sandbox policy still matches the workspace binding', async t => {
+  const { api, focused, owner, ownerPeer, policy, root, rpc, scope, sessionId, viewerId } = await workbench(t)
+  const alias = join(root, 'workspace-link')
+  await symlink(root, alias, 'dir')
+  policy.mode = 'workspace-write'
+  scope.roots[0].rootDir = alias
+  policy.workspaceRoot = alias
+  await rpc('sequence.create_workspace_export_directory', { name: 'exports' })
+  assert.ok((await stat(join(root, 'exports'))).isDirectory())
+  policy.workspaceRoot = join(root, 'exports')
+  const denied = await focused('sequence_export', { format: 'fasta', workspacePath: 'result.fa' })
+  assert.equal(denied.ok, false)
+  assert.match(denied.summary, /workspace has changed/)
+  const { status, result } = await api(ownerPeer, JSON.stringify({
+    owner, viewerId, action: 'rpc', method: 'tools/call',
+    params: { name: 'sequence.create_workspace_export_directory', arguments: { sessionId, name: 'stale' } },
+  }))
+  assert.equal(status, 400)
+  assert.match(result.error, /workspace has changed/)
+  await assert.rejects(stat(join(root, 'stale')), { code: 'ENOENT' })
+})
+
+test('DSH authenticates both routes and only the live owner can access the viewer', async t => {
   const { routes, api, ownerPeer, viewerId, owner } = await workbench(t)
   assert.ok(!inject.includes('connection'))
   const frame = routes.get(ROUTE + '/frame')

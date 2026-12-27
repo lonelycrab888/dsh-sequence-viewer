@@ -4,6 +4,7 @@ Use the mounted viewer for the user's live selection, annotations, alignment, tr
 
 ## Choose the target
 
+- Use files in the current local DSH workspace. Remote execution hosts are unsupported. After a workspace change, reopen the file and use the new viewer ID.
 - For a new file, use `sequence_open` with one exact workspace path or pinned example ID. The first response identifies the viewer. Call `sequence_workbench` with `action: "wait"` and that `viewerId` before using the new viewer. Check `viewerReady`.
 - For an existing viewer, use the `viewerId` from its open result, selection reference, or `sequence_workbench` with `action: "viewers"`. Match the workspace-relative path or example ID when several titles look alike. If candidates remain ambiguous, ask which viewer to use.
 - Preserve the active selection and display unless the user asks to change them. Use exact feature IDs and record IDs from the same viewer. Biological coordinates are 1-based and inclusive.

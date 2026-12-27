@@ -20,21 +20,31 @@ DSH Sequence Viewer 是 DeepSeek Harness（DSH）中的生物序列工作台。�
 
 ## 安装
 
-插件 **v0.3.0** 要求 [DSH 0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1) 或更高版本（`>=0.3.0-rc.1`）。请先用 `dsh --version` 确认当前 CLI 版本。单独安装的 CLI 和桌面应用可能使用不同的 DSH 版本。
+插件 **v0.3.1** 已适配 [DSH 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)，保留 DSH 0.3 的工作区接口支持（最低 `0.3.0-rc.1`）。Web 和桌面端使用独立的插件配置。请用 `dsh --version` 确认所用 CLI 版本。
 
-使用以下命令从 npm 安装并启动 Web 客户端。
+**Web** 在本地安装包所在目录运行以下命令，再刷新 Web 客户端。
 
 ```sh
-dsh plugin --profile web add dsh-sequence-viewer
+dsh plugin --profile web add ./dsh-sequence-viewer-0.3.1.tgz
 dsh web
 ```
 
-也可以在安装包所在目录运行 `dsh plugin --profile web add ./dsh-sequence-viewer-0.3.0.tgz`。安装或更新后重启对应的 DSH Host，再刷新 Web 客户端。
+升级后请重启对应的 DSH Host。从 npm 安装时，可将本地路径替换为已发布的包名和版本号。
 
-### v0.3.0 兼容性说明
+**macOS 桌面端** 首次启动 DeepSeek Harness 完成初始化后，完全退出应用。在安装包所在目录用[桌面端内置 CLI](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/apps/desktop/README.zh.md) 安装，再重新打开应用。
 
+```sh
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-sequence-viewer-0.3.1.tgz
+```
+
+### v0.3.1 兼容性说明
+
+- 修复 DSH 0.4 中打开工作区文件、列举查看器、示例与操作，以及文件树预览时报 `Received undefined` 的问题。插件按[新版工作区接口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.2/explicit-hostid-workspace-files/guide.zh.md)选择本机目录，并用绝对路径查询文件版本。
+- 工作台使用当前会话的本地工作区。远程执行主机上的文件暂不支持，带有远程主机标识的地址不会在本机打开。切换工作区后，请重新打开文件。
+- 只读会话允许浏览。写入前会核对会话权限和当前工作区，防止切换目录后将结果写到旧位置。
+- 文件树预览和独立右栏标签会随所在面板调整高度，分栏、全屏和还原时无需手动调整。
+- 如需让智能体调用 `sequence_open` 等工具，请在 **标准模式** 下新建会话。DSH 0.4 内置的聊天模式仅开放网页搜索和抓取工具。
 - 工作台 API 和查看器页面使用 [DSH 的路由鉴权](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.2.2-rc.2/connection-page-peer/guide.zh.md)，仅允许已验证的所有者访问。登录过期时，请重新连接 DSH，完成身份验证后点「重试」。
-- 文件树预览和对话工具使用会话当前的工作区。切换工作区后，请在新工作区重新打开文件。只读模式允许浏览，禁止向工作区写入导出文件。
 - 快速切换标签时，取消旧预览不会中断新预览。查看器未能启动时可重试，断开连接的轮询会从命令队列移除。
 
 ## 开始使用
@@ -109,7 +119,7 @@ dsh web
 
 > 请用 `sequence_workbench` 的 `open` 操作打开 `rfam-rf00360-15-1`。查看 Stockholm 种子比对，比较各行的保守区域，并指出差异较大的列。
 
-## 构建与许可
+## 构建与验证
 
 ```sh
 npm ci
@@ -117,6 +127,16 @@ npm test
 mkdir -p dist
 npm pack --pack-destination dist
 ```
+
+在已安装 DSH CLI 的开发机上，可运行 `npm run test:dsh`。它会打包当前源码，将插件安装到临时 Web 配置，验证两个打开入口、示例列表、操作列表、查看器列表和 GenBank 预览。测试仅监听本机，不调用模型，结束后删除临时配置。
+
+如果 `dsh` 不在 PATH 中，可指定 CLI 路径。使用 macOS 桌面端自带的版本时运行以下命令。
+
+```sh
+DSH_BIN="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" npm run test:dsh
+```
+
+## 许可
 
 本插件是对 OpenAI **Biological Sequence & Alignment Viewer 0.1.53** 的 DSH 复刻，使用其发布的查看器运行时，并针对 DSH 适配了文件预览、对话工具和查看器状态恢复。随包分发[运行时来源](vendor/sequence-viewer/SOURCE.md)。
 

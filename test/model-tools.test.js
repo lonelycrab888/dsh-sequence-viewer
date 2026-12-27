@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { apply } from '../src/index.js'
 
-test('focused and legacy tools resolve the same viewers and return candidates for ambiguous edits', async () => {
+test('DSH 0.3 uses string paths and resolves focused and legacy tools in the current workspace', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-sequence-routing-')))
   const previousDshHome = process.env.DSH_HOME
   process.env.DSH_HOME = join(root, 'dsh')
@@ -24,7 +24,12 @@ test('focused and legacy tools resolve the same viewers and return candidates fo
     sessions: new Map([[agent.id, agent.session]]),
     workspaceFiles: {
       scopeOf: async id => ({ sessionId: id, workspaceRoot: currentRoot }),
-      stat: async () => ({ version: 'fixture' }),
+      stat: async (scope, path) => {
+        assert.equal(scope.workspaceRoot, currentRoot)
+        assert.equal(typeof path, 'string')
+        assert.ok([join(currentRoot, 'demo.fa'), join(root, 'other', 'demo.fa')].includes(path))
+        return { version: 'fixture' }
+      },
     },
     effect: callback => { cleanup = callback() },
   }

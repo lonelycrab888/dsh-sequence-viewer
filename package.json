@@ -1,6 +1,6 @@
 {
   "name": "dsh-sequence-viewer",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Biological sequence and multiple-alignment workbench for DeepSeek Harness.",
   "repository": {
     "type": "git",
@@ -49,6 +49,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test",
+    "test:dsh": "node scripts/dsh-smoke.mjs",
     "prepack": "npm run build",
     "pretest": "npm run build"
   },
